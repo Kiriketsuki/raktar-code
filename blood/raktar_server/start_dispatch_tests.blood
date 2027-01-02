@@ -9,8 +9,8 @@ priv enum DispatchPoint { Launch, Queued, Write, Setup, Running }
 priv fn dispatch_config(mut service: Service, owner: str, peer: str, name: str, script: str, enabled: bool = true) -> str
     needs { Workers } fails { std.sys.IoError, raktar_wire.ErrorPayload }
 {
-    let path = std.path.join(service.home, "$name.json")
-    let log = std.path.join(service.home, "$name.log")
+    let path = std.path.join(service.launch.files.home, "$name.json")
+    let log = std.path.join(service.launch.files.home, "$name.log")
     std.sys.write_text(path, script)?
     let config = raktar_messages.ProviderConfigInput {
         provider_id: LOCAL, enabled, executable: peer.clone(), arguments: ["--script", path, "--log", log.clone()],
@@ -78,6 +78,7 @@ priv fn finish_dispatch(mut service: Service) needs { Workers, std.sys.Env, std.
     }
 }
 
+@derive(Copy)
 priv struct DispatchCalls {
     first: u64 = 0,
     later: u64 = 0,

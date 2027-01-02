@@ -25,6 +25,7 @@ priv fn replacement_history(mut service: Service, offered: bool) -> bool
     errors[0].body.text == .Some("The agent did not accept model small. $advice")
 }
 
+@derive(Copy)
 priv struct SettingsDelivery {
     stale: u64 = 0,
     prompts: u64 = 0,

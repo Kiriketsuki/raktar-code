@@ -39,6 +39,7 @@ priv fn pending_model_script(change: PendingModel, partial: bool) -> str {
     """
 }
 
+@derive(Copy)
 priv struct SelectionDelivery {
     stale: u64 = 0,
     valid: u64 = 0,

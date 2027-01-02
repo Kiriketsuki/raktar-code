@@ -1,0 +1,38 @@
+namespace raktar_fake_agent
+
+priv const CHILD_SCENARIO: str = "hold-child"
+priv const CHILD_LIMIT_NS: u64 = 90_000_000_000
+priv const CHILD_POLL_NS: u64 = 100_000_000
+
+// Publish readiness only after the child can record a normal group signal.
+priv fn hold_child(path: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    provide { std.sys.Signals.Live } {
+        let signals = std.sys.Signals.open([.Term])?
+        defer signals.close()?
+        let pid = std.sys.Process.pid()
+        std.sys.Fs.write_atomic(path, "$pid")?
+        let end = std.sys.Clock.now().saturating_add(CHILD_LIMIT_NS)
+        while std.sys.Clock.now() < end && std.sys.Fs.exists(path)? {
+            if std.sys.Signals.wait(signals, .Some(CHILD_POLL_NS))? is .Some(.Term) {
+                std.sys.write_text("$path.term", "TERM")?
+            }
+        }
+    }
+    0
+}
+
+priv fn run_with_child(mut peer: Peer, config: Options) -> u8
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Threads, std.sys.Process }
+    fails { std.sys.IoError }
+{
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    for arg in ["--scenario", CHILD_SCENARIO, "--log", config.child_pid.clone()] { std.sys.arg(mut cmd, arg) }
+    let pipes = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true,
+    }
+    let child = std.sys.spawn_io(cmd, pipes)?
+    let result = run_peer(mut peer, config.log)
+    // EOF alone must leave both processes alive for the host to terminate.
+    let status = child.wait()?
+    if status is .Code(0) { result } else { IO_FAILED }
+}

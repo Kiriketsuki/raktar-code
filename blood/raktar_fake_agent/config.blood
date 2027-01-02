@@ -4,6 +4,7 @@ priv struct Options {
     scenario: str = "basic",
     script: str = "",
     log: str = "",
+    child_pid: str = "",
     case_name: str = "",
     outside: str = "",
 }
@@ -30,6 +31,7 @@ priv fn options() -> Options needs { std.sys.Env } fails { Invalid } {
             },
             "--script" => config.script = value.clone(),
             "--log" => config.log = value.clone(),
+            "--child-pid" => config.child_pid = value.clone(),
             "--case" => config.case_name = value.clone(),
             "--outside" => config.outside = value.clone(),
             _ => fail invalid("Unknown option"),

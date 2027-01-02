@@ -121,9 +121,14 @@ pub fn main() -> u8
 {
     try {
         let config = options()?
+        if config.script.is_empty() && config.scenario == CHILD_SCENARIO {
+            if config.log.is_empty() { fail invalid("The child needs a PID file") }
+            return hold_child(config.log)?
+        }
         let peer = load_peer(config)?
         log_start(config.log, peer.script)?
-        run_peer(mut peer, config.log)
+        if config.child_pid.is_empty() { run_peer(mut peer, config.log) }
+        else { run_with_child(mut peer, config)? }
     } catch {
         Invalid { message } => {
             std.sys.Stdio.eprintln(message)

@@ -24,7 +24,8 @@ test "each startup clock starts at its own request and other calls have no start
     }
 }
 
-test "an unconfirmed stop leaves the prompt and process open" {
+@timeout(secs: 60)
+test "provider spec05_a27_b101 spec05_a28_b108 an unanswered Stop leaves the same turn and both processes alive" {
     let worker = mock_worker()
     let ports = TestPorts {}
     worker.session.id = "s"
@@ -35,6 +36,7 @@ test "an unconfirmed stop leaves the prompt and process open" {
     assert !worker.stop_timeout
     worker_tick(mut worker, at(10100), mut ports)?
     assert worker.stop_timeout && worker.busy() && worker.phase == .Prompt
+    provide { ProviderHost } { check_unanswered_stop()? }
 }
 
 test "a cancelled reply without stop allows three seconds for an exit" {

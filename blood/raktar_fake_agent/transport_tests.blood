@@ -2,7 +2,7 @@ namespace raktar_fake_agent
 
 test "fake_cli_arguments_override_defaults_and_inherited_settings" {
     provide { std.sys.Env.Test } {
-        assert options()?.scenario == "basic" && options()?.log == ""
+        assert options()?.scenario == "basic" && options()?.log == "" && options()?.child_pid == ""
         std.sys.Env.Test.set("RAKTAR_FAKE_AGENT_SCENARIO", "wait")
         std.sys.Env.Test.set("RAKTAR_FAKE_AGENT_LOG", "first")
         assert options()?.scenario == "wait" && options()?.log == "first"
@@ -12,11 +12,12 @@ test "fake_cli_arguments_override_defaults_and_inherited_settings" {
         let named = options()?
         assert named.scenario == "stream" && named.log == "other" && named.script == ""
         std.sys.Env.Test.clear_args()
-        for arg in ["--script", "cases.json", "--case", "one", "--outside", "/other"] {
+        for arg in ["--script", "cases.json", "--case", "one", "--outside", "/other", "--child-pid", "child"] {
             std.sys.Env.Test.push_arg(arg)
         }
         let cfg = options()?
         assert cfg.script == "cases.json" && cfg.case_name == "one" && cfg.outside == "/other"
+        assert cfg.child_pid == "child"
     }
 }
 

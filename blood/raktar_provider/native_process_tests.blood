@@ -1,0 +1,139 @@
+namespace raktar_provider
+
+priv const STOP_CONFIRMATION_MS: u64 = 10_000
+priv const GROUP_GRACE_NS: u64 = 5_000_000_000
+priv const REAP_WAIT_NS: u64 = 3_000_000_000
+
+// Advance the provider deadline without replacing the host sleeps used to read pipes and reap children.
+priv layer AfterPeerWait(ms: u64): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now().saturating_add(std.time.millis(ms.to_i64()).ns.to_u64()) }
+    ..
+}
+
+@derive(Copy)
+priv struct PeerTree { leader: u64, child: u64 }
+
+priv fn check_live_tree(mut agent: Agent, tree: PeerTree)
+    needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError }
+{
+    assert agent.pid() == .Some(tree.leader) && agent.children[0].try_wait()?.is_none()
+    assert !agent.children[0].stdin_closed()
+    assert raktar_host.owner_alive(tree.leader)? && raktar_host.owner_alive(tree.child)?
+}
+
+priv fn start_tree(mut agent: Agent, mut ports: TestPorts, folder: str, script: str) -> PeerTree
+    needs { ProviderHost, std.r#test.Asserts } fails { NotFound, Malformed, std.sys.IoError, ProviderError }
+{
+    let log = std.path.join(folder, "wire")
+    let path = std.path.join(folder, "child")
+    let provider = scripted_peer(script, folder, log)?
+    provider.config.arguments.push("--child-pid")
+    provider.config.arguments.push(path.clone())
+    agent.start(provider, "thread", turn_input(folder, 1), mut ports)?
+    drive(mut agent, mut ports, { worker => !worker.pending.is_empty() || !worker.busy() })?
+    assert worker_prompt_running(agent.worker) && agent.worker.outcome() == .Some(.Running)
+    assert agent.worker.opened && agent.worker.caps.session.close && agent.worker.pending.len() == 1
+    let limit = raktar_host.Deadline.after(EXCHANGE_NS)
+    while !std.sys.Fs.exists(path)? {
+        if limit.is_expired() { fail ProviderError.Timeout }
+        raktar_host.sleep_ns(READ_NS)
+    }
+    let .Some(leader) = agent.pid() else { fail NotFound {} }
+    let child = std.num.parse_u64(std.sys.Fs.read_text(path)?) ?? 0
+    assert leader > 1 && child > 1 && child != leader
+    let tree = PeerTree { leader, child }
+    check_live_tree(mut agent, tree)?
+    tree
+}
+
+priv fn check_tree_end(tree: PeerTree, folder: str, start: u64)
+    needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, Malformed }
+{
+    let elapsed = raktar_host.now_ns() - start
+    let limit = raktar_host.Deadline.after(REAP_WAIT_NS)
+    while raktar_host.owner_alive(tree.child)? && !limit.is_expired() { raktar_host.sleep_ns(READ_NS) }
+    assert !raktar_host.owner_alive(tree.leader)? && !raktar_host.owner_alive(tree.child)?
+    let signal = std.path.join(folder, "child.term")
+    if std.os.target() is .Windows {
+        assert !std.sys.Fs.exists(signal)? && elapsed < GROUP_GRACE_NS
+    } else {
+        assert std.sys.Fs.read_text(signal)? == "TERM"
+        assert elapsed >= GROUP_GRACE_NS && elapsed < GROUP_GRACE_NS + REAP_WAIT_NS
+    }
+}
+
+priv fn check_broken_connection() needs { ProviderHost, std.r#test.Asserts }
+    fails { NotFound, Malformed, std.sys.IoError, ProviderError, std.json.Bad, raktar_provider_acp.ProtocolError }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let ports = TestPorts {}
+    let agent = Agent.new("broken", "thread", .None)
+    defer agent.dispose(mut ports)?
+    let script = """
+        {"turns":[{"messages":[{"method":"session/request_permission","params":$CLOSE_PERMISSION}]}]}
+        """
+    let tree = start_tree(mut agent, mut ports, dir.path(), script)?
+    let before = agent.worker.ids
+    assert !worker_has_outbound(agent.worker)
+    // Break the write end with a permission still open. The peer waits for its child after EOF.
+    agent.children[0].close_stdin()?
+    let probe = "{\"jsonrpc\":\"2.0\",\"method\":\"test/probe\",\"params\":{}}\n"
+    agent.worker.outbound.push(Outbound { line: move probe })
+    agent_flush(mut agent)
+    assert agent.write_failed && agent.children[0].try_wait()?.is_none()
+    let start = raktar_host.now_ns()
+    agent.poll(READ_NS, mut ports)?
+    assert agent.worker.record.status == .Error && agent.worker.outcome() == .Some(.Failed)
+    assert agent.worker.observations.any({ event => event is .Request(r) && r.status == .Expired })
+    assert !agent.worker.connected && !worker_has_outbound(agent.worker) && agent.pid().is_none()
+    check_tree_end(tree, dir.path(), start)?
+    agent.close(mut ports)?
+    // A write to the broken pipe would leave no log. Even an attempted close would allocate an ID.
+    let after = agent.worker.ids
+    assert before.next()? == after.next()?
+    assert session_trace(dir.join("wire")?)? == ["initialize", "session/new", "prompt s Hello"]
+}
+
+priv fn check_unanswered_stop() needs { ProviderHost, std.r#test.Asserts }
+    fails { NotFound, Malformed, std.sys.IoError, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let ports = TestPorts {}
+    let agent = Agent.new("stop", "thread", .None)
+    defer agent.dispose(mut ports)?
+    let script = """
+        {"turns":[{"ignoreCancel":true,"messages":[
+          {"method":"session/request_permission","params":$CLOSE_PERMISSION},{"waitForCancel":true}]}]}
+        """
+    let tree = start_tree(mut agent, mut ports, dir.path(), script)?
+    let .Some(turn) = agent.worker.turn else { fail NotFound {} }
+    let turn_id = turn.id.clone()
+    let sent = Time.now()
+    agent.worker.stop(sent)?
+    assert agent.worker.stop_at == .Some(sent.ms + STOP_CONFIRMATION_MS)
+    send_setup(mut agent)?
+    let log = dir.join("wire")?
+    let limit = raktar_host.Deadline.after(EXCHANGE_NS)
+    while !std.sys.Fs.read_text(log)?.contains("session/cancel") {
+        if limit.is_expired() { fail ProviderError.Timeout }
+        raktar_host.sleep_ns(READ_NS)
+    }
+    provide { AfterPeerWait(STOP_CONFIRMATION_MS) } {
+        agent.poll(0, mut ports)?
+        assert agent.worker.stop_timeout && agent.worker.observations.any({ event => event is .StopTimeout })
+        assert agent.worker.busy() && worker_prompt_running(agent.worker) && agent.worker.connected
+        assert agent.worker.turn is .Some(live) && live.id == turn_id && live.completed_at.is_none()
+        assert agent.worker.outcome() == .Some(.Running)
+        check_live_tree(mut agent, tree)?
+        let expected: Vec<str> = ["initialize", "session/new", "prompt s Hello", "reply permission-1", "cancel s"]
+        assert session_trace(log)? == expected
+        let start = raktar_host.now_ns()
+        agent.close(mut ports)?
+        check_tree_end(tree, dir.path(), start)?
+        assert agent.worker.record.status == .Stopped && agent.worker.outcome() == .Some(.Interrupted)
+        expected.push("close s")
+        assert session_trace(log)? == expected
+    }
+}

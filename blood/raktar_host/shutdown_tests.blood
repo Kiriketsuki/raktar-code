@@ -15,12 +15,14 @@ priv fn check_cutoff(mut child: Child, writer: u64)
     defer clean_writer(writer)?
     assert owner_alive(writer)?
     let start = now_ns()
-    child.begin_stop(Deadline.after(SHORT_STOP_NS))?
+    let limit = Deadline.after(SHORT_STOP_NS)
+    child.begin_stop(limit)?
     child.begin_stop(Deadline.after(TEST_WAIT_NS))?
     assert child.read_stdout_within(TEST_WAIT_NS)? is .Closed
     let elapsed = now_ns() - start
     assert elapsed >= SHORT_STOP_NS && elapsed < SLOW_STOP_NS
-    assert owner_alive(writer)?
+    child.stop_until(limit)?
+    assert wait_gone(child.pid())? && owner_alive(writer)?
 }
 
 @target(os: "windows")
@@ -49,7 +51,7 @@ test "a stop cuts the exit drain short after an ungrouped Windows leader exits" 
 
 @target(os: "linux")
 @timeout(secs: 35)
-test "a stop cuts the exit drain short when a writer left the process group" {
+test "host spec05_a26_b95 a writer outside the process group survives the stop and the drain deadline" {
     provide { ProcessHost, std.sys.SystemEnv, std.sys.Clock.Live } {
         for natural_exit in [true, false] {
             let child = spawn(script_spec(

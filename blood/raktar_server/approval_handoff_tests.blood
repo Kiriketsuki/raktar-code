@@ -39,7 +39,7 @@ priv layer HeldChoice(move launch: str, move path: str, move ready: std.sync.Sin
     needs { raktar_runtime.Server, raktar_runtime.Control, std.sys.Clock, std.sys.Fs } {
     defer ready.release()
     let started: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
-    let limit = raktar_host.Deadline.after(START_NS)
+    let limit: raktar_host.Deadline = raktar_host.Deadline.after(START_NS)
     let held: std.sync.Mutex<Option<raktar_runtime.StoreReply>> = std.sync.Mutex.new(Option.None)
     let observed: std.sync.Mutex<Option<PeerResults>> = std.sync.Mutex.new(Option.None)
 

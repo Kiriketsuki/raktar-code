@@ -11,7 +11,24 @@ priv struct CloseInput {
     first: u64 = 0,
     partial: bool = false,
     drain_until: Option<raktar_host.Deadline> = .None,
+    finish_chunk: bool = false,
     retry_until: Option<raktar_host.Deadline> = .None,
+}
+
+priv fn buffered_input(input: CloseInput) -> bool {
+    input.partial || input.first < input.bytes.len()
+}
+
+// After the read window, finish the current chunk and a line that crosses its end.
+// The next chunk may itself end in a new partial line. It cannot start another window.
+priv fn drain_ready(mut input: CloseInput, closing: bool, continuation: bool) -> bool needs { std.sys.Clock } {
+    let .Some(until) = input.drain_until else { return false }
+    if !until.is_expired() { return false }
+    if continuation && !input.partial {
+        if closing { return true }
+        input.finish_chunk = true
+    }
+    input.first == input.bytes.len() && (!input.partial || (!closing && input.finish_chunk))
 }
 
 priv fn close_fragment<P: ?Discard + Ports>(mut input: CloseInput, mut worker: Worker, mut ports: P) -> bool
@@ -56,14 +73,12 @@ priv fn agent_drain_input<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, m
                 return .Idle
             }
         }
-        // A continuous producer cannot keep an advertised close queued forever.
-        // Finish the buffered bytes and any line that straddles their boundary.
-        let due = agent.closing.drain_until is .Some(at) && at.is_expired()
         let continuation = agent.closing.partial
         let complete = close_fragment(mut agent.closing, mut agent.worker, mut ports)?
         if complete { agent.received += 1 }
         if !agent.worker.connected { return .Stopped }
-        if due && complete && (continuation || agent.closing.first == agent.closing.bytes.len()) { return .Ready }
+        if complete && (continuation || !buffered_input(agent.closing)) { agent.worker.before_prompt = false }
+        if drain_ready(mut agent.closing, agent.worker.phase == .Closing, continuation) { return .Ready }
         if limit.is_expired() { break }
     }
     // A scheduling limit says nothing about whether the peer has finished writing.

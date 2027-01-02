@@ -49,6 +49,7 @@ priv fn agent_begin_close(mut agent: Agent, reason: CloseReason = .Orderly) need
     if agent.worker.phase is .Closing | .Closed { return }
     let live = !agent.children.is_empty() && !agent.write_failed && (try agent.children[0].try_wait()) is .Ok(.None)
     worker_begin_close(mut agent.worker, live, Time.now(), reason)?
+    agent.closing.drain_until = .None
     if agent.worker.waiting.is_some() {
         agent.closing.drain_until = .Some(raktar_host.Deadline.after(IO_QUANTUM_NS))
     }

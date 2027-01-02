@@ -42,6 +42,7 @@ pub struct Worker {
     priv waiting: Option<jsonrpc.Id> = .None,
     priv outbound: Vec<Outbound> = [],
     priv outbound_head: u64 = 0,
+    priv before_prompt: bool = false,
     priv deadline: Option<u64> = .None,
     priv close_idle_until: u64 = 0,
     priv stop_at: Option<u64> = .None,
@@ -211,7 +212,7 @@ priv fn worker_session_call_queued(worker: Worker) -> bool {
 }
 
 priv fn worker_prompt_running(worker: Worker) -> bool {
-    worker.phase == .Prompt && !worker_session_call_queued(worker)
+    worker.phase == .Prompt && !worker.before_prompt && !worker_session_call_queued(worker)
 }
 
 priv fn worker_outbound_writing(worker: Worker) -> bool {

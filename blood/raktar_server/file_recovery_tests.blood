@@ -224,7 +224,7 @@ priv fn file_older(port: u16, token: str, cursor: str, more: bool) -> FileHistor
 }
 
 priv fn check_file_prompt(row: raktar_messages.ActivityItemRecord, data: FileProjection)
-    fails { std.json.Bad, raktar_wire.ErrorPayload }
+    fails { raktar_wire.ErrorPayload }
 {
     let request = data.requests[0]
     assert row.item_type == .Request && row.status == .Waiting && row.thread_id == request.thread_id
@@ -241,9 +241,7 @@ priv fn check_file_prompt(row: raktar_messages.ActivityItemRecord, data: FilePro
     assert units < total
     let .Some(omitted) = row.body.input.get_view("omitted_path_units") else { fail invalid() }
     assert omitted.as_u64() == .Some(total - units)
-    assert row.body.text == .Some(FILE_COMMAND)
-    let body = std.json.Value.parse(std.json.encode(row.body))?
-    assert body.get_view("separate_command") is .Some(flag) && flag.as_bool() == .Some(true)
+    assert row.body.text == .Some(FILE_COMMAND) && row.body.separate_command == .Some(true)
 }
 
 priv fn check_file_change(row: raktar_messages.ActivityItemRecord, waiting: raktar_messages.ActivityItemRecord) {

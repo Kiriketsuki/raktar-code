@@ -12,7 +12,7 @@ priv fn file_paths() -> Vec<str> {
     ["first.txt", "part-1-$fill-1.txt", "part-2-$fill-2.txt", "last.txt"]
 }
 
-priv fn file_prompt() -> raktar_messages.ActivityItemRecord fails { Failure } {
+priv fn file_prompt() -> raktar_messages.ActivityItemRecord {
     let row = approval_row()
     row.item_id = "request:check"
     let start = "first.txt\npart-1-"
@@ -22,12 +22,10 @@ priv fn file_prompt() -> raktar_messages.ActivityItemRecord fails { Failure } {
     let units = 2 * FILE_PATH_BYTES + "first.txt\npart-1--1.txt\npart-2--2.txt\n~/unknown.txt\nlast.txt".len()
     let input = std.json.object()
     input.push("omitted_path_units", std.json.Value.from_u64(units - std.text.join(names, "\n").len()))
-    let wire = r#"{"label":"Approval","separate_command":true}"#
-    let base = std.json.decode<raktar_messages.ActivityBody>(wire) ?? fail Failure.InvalidReply
     row.body = raktar_messages.ActivityBody {
-        maker: .Agent, request_id: .Some("check"), request_kind: .Some(.FileChange),
+        label: "Approval", maker: .Agent, request_id: .Some("check"), request_kind: .Some(.FileChange),
         changed_files: names, paths_unknown: true, input: input.finish(),
-        text: .Some("apply  last.txt"), created_at: .Some(4), ..base
+        text: .Some("apply  last.txt"), separate_command: .Some(true), created_at: .Some(4),
     }
     row
 }
@@ -54,7 +52,7 @@ priv fn recover_file_prompt(mut client: Supervisor, later: bool) needs { TestDev
     page.cursor.sequence += 3
     page.projection.thread.pending_request = .Some(.{ request_id: "check", kind: .FileChange, created_at: 4 })
     page.projection.requests = [approval("check", 4)]
-    let prompt = file_prompt()?
+    let prompt = file_prompt()
     page.projection.items = if later { [large_answer(3, "run-1")] } else { [prompt.clone()] }
     page.has_older_items = true
     page.older_page_token = if later { .Some("prompt") } else { .Some("files") }
@@ -85,9 +83,7 @@ priv fn answer_file_prompt(mut client: Supervisor, index: u64, decision: raktar_
     let page = client.streams.thread("t") ?? fail Failure.InvalidReply
     let row = page.projection.items[index]
     let request = page.projection.requests[0]
-    assert row == file_prompt()? && request.status == .Pending && request.answer_state == .Live
-    let body = std.json.Value.parse(std.json.encode(row.body)) ?? fail Failure.InvalidReply
-    assert body.get_view("separate_command") is .Some(flag) && flag.as_bool() == .Some(true)
+    assert row == file_prompt() && request.status == .Pending && request.answer_state == .Live
     let id = row.body.request_id.clone() ?? fail Failure.InvalidReply
     assert request.request_id == id && request.kind == .FileChange && request.thread_id == row.thread_id
     let answer = raktar_messages.Command {
@@ -228,7 +224,7 @@ test "client spec02_b7_b191_b201_b208_b223 a failed file page keeps the prompt a
         let change = all.projection.items[1]
         assert change.item_type == .FileChange && change.item_id == "change"
         std.r#test.assert_msg(change.body.changed_files == file_paths(), "The large file page changed a path or its position.")
-        assert all.projection.items[2] == file_prompt()? && all.projection.items[3] == first.projection.items[1]
+        assert all.projection.items[2] == file_prompt() && all.projection.items[3] == first.projection.items[1]
         assert all.projection.requests == [approval("check", 4)]
         answer_file_prompt(mut client.supervisor, 2, .Decline)?
     }

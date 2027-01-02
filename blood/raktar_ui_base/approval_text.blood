@@ -19,7 +19,9 @@ pub struct ApprovalText {
     priv lines: Vec<ui.tokens.TextLine> = [],
 }
 
-pub fn ApprovalText.new(safe: raktar_view.SafeText = raktar_view.SafeText {}, columns: u64 = 0) -> ApprovalText {
+pub fn ApprovalText.empty() -> ApprovalText { ApprovalText {} }
+
+pub fn ApprovalText.new(safe: raktar_view.SafeText, columns: u64 = 0) -> ApprovalText {
     let pieces: Vec<str> = []
     let runs: Vec<Run> = []
     let start = 0u64

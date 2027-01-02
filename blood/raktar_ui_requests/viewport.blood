@@ -4,7 +4,7 @@ priv const LINE_HEIGHT: f32 = raktar_ui_base.APPROVAL_LINE_HEIGHT
 priv const SCROLL_HINT: str = raktar_ui_base.APPROVAL_SCROLL_HINT
 
 priv struct TextLayout {
-    priv data: raktar_ui_base.ApprovalText = raktar_ui_base.ApprovalText.new(),
+    priv data: raktar_ui_base.ApprovalText = raktar_ui_base.ApprovalText.empty(),
     priv ready: bool = false,
     priv columns: u64 = 0,
 }

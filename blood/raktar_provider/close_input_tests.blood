@@ -114,8 +114,11 @@ priv fn check_active_input() needs { ProviderHost, std.r#test.Asserts }
         start_input_peer(scenarios[i], dir.path(), mut group[i], mut ports)?
     }
     let short = short_shutdown_log(dir.path(), mut ports)?
+    let prior = group[1].received
     let limit = raktar_host.Shutdown.start()
     shutdown_all(mut group, mut ports, limit)?
+    let frames = group[1].received - prior
+    let left = limit.end.remaining_ns()
     assert !limit.end.is_expired()
     for i in 0..group.len() {
         assert group[i].pid().is_none() && group[i].worker.record.status == .Stopped
@@ -132,8 +135,9 @@ priv fn check_active_input() needs { ProviderHost, std.r#test.Asserts }
     let edge = count_lines(boundary, "cancelled")
     let chosen = count_lines(short, "selected")
     let pending = count_lines(short, "cancelled")
+    let receipt = "After 64 notices the peer got $before/2 before close. Idle $after/1, 8 MiB $big/1, limit $edge/1, short $chosen selected and $pending cancelled."
     std.r#test.assert_msg(before == 2 && after == 1 && big == 1 && edge == 1 && chosen == 1 && pending == 1,
-        "After 64 notices the peer got $before/2 before close. Idle $after/1, 8 MiB $big/1, limit $edge/1, short $chosen selected and $pending cancelled.")
+        "$receipt The limit peer sent $frames complete lines after ready. The stop had $left ns left.")
     assert count_lines(order, "session/close") == 1
     assert !idle.contains("session/close") && !large.contains("session/close") && !short.contains("session/close")
     check_close_log(order, 2)?
@@ -141,4 +145,5 @@ priv fn check_active_input() needs { ProviderHost, std.r#test.Asserts }
     check_close_log(large, 1)?
     check_close_log(boundary, 1)?
     check_close_log(short, 2, true)?
+    check_limit_progress()?
 }

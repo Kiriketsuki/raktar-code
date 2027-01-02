@@ -1,0 +1,102 @@
+namespace raktar_provider
+
+priv const REFILL_BYTES: u64 = 4096
+
+priv struct LimitTrace {
+    update_ns: u64 = 0,
+    permission_ns: u64 = 0,
+    write_ns: u64 = 0,
+    follow_ns: u64 = 0,
+    pauses: u64 = 0,
+    before: u64 = 0,
+    asleep_ns: u64 = 0,
+    partial: u64 = 0,
+    rejected: bool = false,
+    log: str = "",
+}
+
+priv fn describe_limit(t: LimitTrace) -> str {
+    let replies = count_lines(t.log, "cancelled")
+    let input = "Update at ${t.update_ns} ns, permission at ${t.permission_ns} ns, write at ${t.write_ns} ns."
+    let output = "$replies replies, next input at ${t.follow_ns} ns, rejected ${t.rejected}, held ${t.partial} bytes."
+    "$input $output Waits cost ${t.asleep_ns} ns. ${t.before} of ${t.pauses} waits preceded the request."
+}
+
+// Release the next real pipe fragment just after an empty poll, before the scheduler can sleep.
+priv fn refill_limit(mut agent: Agent, bytes: std.bytes.Bytes, start: u64) -> u64 {
+    let end = std.num.min(start + REFILL_BYTES, bytes.len())
+    agent.closing.bytes.push_bytes(bytes.view_range(start, end))
+    end
+}
+
+priv fn trace_input(mut agent: Agent, mut ports: TestPorts, bytes: std.bytes.Bytes, start: u64,
+    limit: raktar_host.Shutdown) -> LimitTrace needs { ProviderHost } fails { std.sys.IoError, ProviderError }
+{
+    let trace = LimitTrace {}
+    let prior = agent.received
+    let until = raktar_host.Deadline { end_ns: limit.force.end_ns - GRACE_RESERVE_NS }
+    agent_begin_close(mut agent)?
+    let given = if bytes.len() > 0 { refill_limit(mut agent, bytes, 0) } else { 0u64 }
+    loop {
+        let step = agent.shutdown_step(mut ports, until, limit.force)?
+        let now = raktar_host.now_ns()
+        if agent.received > prior && trace.update_ns == 0 { trace.update_ns = now - start }
+        if agent.received > prior + 1 && trace.permission_ns == 0 { trace.permission_ns = now - start }
+        if trace.permission_ns != 0 && !worker_has_outbound(agent.worker) && step != .Stopped {
+            if trace.write_ns == 0 { trace.write_ns = now - start }
+            if agent.closing.partial && trace.follow_ns == 0 { trace.follow_ns = now - start }
+        }
+        if step == .Stopped { break }
+        if given < bytes.len() && (step is .Partial | .Retry) { given = refill_limit(mut agent, bytes, given) }
+        if step is .Idle | .Partial {
+            raktar_host.sleep_ns(std.num.min(CLOSE_POLL_NS, until.remaining_ns()))
+            if step == .Partial {
+                trace.pauses += 1
+                if trace.permission_ns == 0 { trace.before += 1 }
+                trace.asleep_ns += raktar_host.now_ns() - now
+            }
+        }
+    }
+    let state = agent.closing.decoder.feed("")
+    trace.rejected = state.len() == 1 && state[0] is .Closed
+    trace.partial = agent.closing.decoder.finish()
+    trace
+}
+
+priv fn trace_limit(split: bool) -> LimitTrace needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let ports = TestPorts {}
+    let agent = Agent.new("limit", "thread", .None)
+    defer agent.dispose(mut ports)?
+    start_input_peer("limit", dir.path(), mut agent, mut ports)?
+    let bytes = std.bytes.Bytes.new()
+    if split {
+        let ends = receive_burst(mut agent, mut bytes, 2)?
+        assert ends[1] == raktar_provider_acp.MAX_LINE_BYTES + 1 && ends[2] == bytes.len()
+        assert std.sys.Fs.read_text(dir.join("limit")?)?.contains("session/prompt")
+    }
+    let start = raktar_host.now_ns()
+    let limit = raktar_host.Shutdown.at(start)
+    let trace = trace_input(mut agent, mut ports, bytes, start, limit)?
+    agent.final_stop(limit)?
+    assert !limit.end.is_expired() && agent.pid().is_none() && agent.worker.record.status == .Stopped
+    assert agent.worker.pending.is_empty() && agent.worker.request_count == 0
+    trace.log = std.sys.Fs.read_text(dir.join("limit")?)?
+    assert !trace.log.contains("session/close")
+    trace
+}
+
+priv fn check_limit_progress() needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let live = trace_limit(false)?
+    let split = trace_limit(true)?
+    let received = count_lines(live.log, "cancelled") == 1 && count_lines(split.log, "cancelled") == 1
+    std.r#test.assert_msg(received && live.rejected && split.rejected,
+        "Live pipe. ${describe_limit(live)} Staggered pipe. ${describe_limit(split)}")
+    check_close_log(live.log, 1)?
+    check_close_log(split.log, 1)?
+}

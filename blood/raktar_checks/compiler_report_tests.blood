@@ -317,7 +317,7 @@ priv fn inspect_resolved(
         let packages = load_packages(root, members)?
         let check_deps = include_deps || !(part is .Callers(_))
         if check_deps {
-            let args = ["map", "--deps", "--json", "--limit", EDGE_LIMIT]
+            let args: Vec<str> = ["map", "--deps", "--json", "--limit", EDGE_LIMIT]
             resolved_edges(packages, run_query(run, DEPENDENCIES, args)?)?
         }
         if part is .Dependencies {

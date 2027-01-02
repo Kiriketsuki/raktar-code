@@ -142,7 +142,7 @@ priv fn supply_reason(mut service: Service, home: str, reason: str) -> str
     fails { std.sys.IoError, raktar_wire.ErrorPayload, raktar_provider.ProviderError }
 {
     let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
-    let pass = queue_start(mut service, home, .{
+    queue_start(mut service, home, .{
         provider_id: LOCAL, executable: peer, arguments: ["--scenario", "approval"],
     })?
     let limit = raktar_host.Deadline.after(START_NS)
@@ -157,7 +157,11 @@ priv fn supply_reason(mut service: Service, home: str, reason: str) -> str
     assert service.agents[0].worker.items[0].body.reason.is_none()
     service.agents[0].worker.items[0].body.reason = .Some(reason.clone())
     poll_workers(mut service)
-    pass
+    let user = approval_session(mut service)?
+    let .Pass(ticket) = access(mut service, .Pass(.{ session_token: user.session_token }, fresh_token()?))? else {
+        fail invalid()
+    }
+    ticket.pass
 }
 
 @timeout(secs: 180)

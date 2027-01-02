@@ -4,6 +4,13 @@ priv const APPROVAL_SUB: str = r#"{"thread_id":"thread","wait_for_marker":true}"
 priv const APPROVAL_EVENTS: u64 = 48
 priv const ALLOW_ONCE: str = r#"[{"optionId":"yes","kind":"allow_once","name":"Allow once"}]"#
 
+priv fn approval_session(mut service: Service) -> raktar_sessions.LocalReply
+    needs { Workers } fails { raktar_wire.ErrorPayload }
+{
+    let .Local(user) = access(mut service, .VerifiedLocal(fresh_session()?))? else { fail invalid() }
+    user
+}
+
 priv fn approval_dialog(home: str, port: u16, script: str) -> str needs { Integration }
     fails { std.sys.IoError, raktar_crypto.StartupError, std.Malformed, std.json.Bad,
         raktar_wire.ErrorPayload, raktar_transport.ClientError }

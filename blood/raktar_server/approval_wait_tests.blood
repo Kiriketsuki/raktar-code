@@ -91,7 +91,7 @@ priv fn end_wait(mut service: Service, end: WaitEnd)
         return
     }
     // The local session expires in 30 days. The original approval is still waiting a year later.
-    let .Local(user) = access(mut service, .VerifiedLocal(fresh_session()?))? else { fail invalid() }
+    let user = approval_session(mut service)?
     let .Principal(caller) = access(mut service, .Authenticate(.{ session_token: user.session_token }, "POST"))? else {
         fail invalid()
     }
@@ -181,7 +181,7 @@ priv fn exercise_wait(end: WaitEnd) needs { ServerHost, std.r#test.Asserts }
     let log = dir.join("replies")?
     let script = dir.join("wait.json")?
     std.sys.write_text(script, wait_script(end))?
-    let _ = queue_start(mut service, dir.path(), .{
+    queue_start(mut service, dir.path(), .{
         provider_id: LOCAL, executable: peer, arguments: ["--script", script, "--log", log.clone()],
     })?
     let count = if end == .Exit { 2u64 } else { 1u64 }

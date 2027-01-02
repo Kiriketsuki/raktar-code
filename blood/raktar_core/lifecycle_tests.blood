@@ -74,6 +74,41 @@ test "queued_messages_get_a_new_ordinal_and_item_only_at_promotion" {
     assert_commit(queue.state, next, 6)?
 }
 
+test "04 A30 B117 and 11 A4 E9 the starting run projects the queued text after the previous answer" {
+    let input = facts(5)
+    input.run_id = "r2"
+    let send = raktar_messages.CommandBody.SendMessage {
+        thread_id: "t", message_id: "u2", text: "North\nSouth", delivery: .Queue,
+    }
+    let queued = command(running_state()?, send, input)?
+    // The compact state omits message bodies. The client reads the projected run.
+    let start = next_facts(queued, 7)
+    assert start.items.is_empty() && start.messages.len() == 1
+    let message = start.messages[0]
+    assert message.message_id == "u2" && message.text == "North\nSouth"
+    assert queued.changes.any({ change => change is .Upsert { record: .Run(run), .. } &&
+        run.run_id == "r2" && run.status == .Queued && run.queued_message == .Some(message.clone()) })
+
+    let reply = pending_row("answer", .Message, .Completed)
+    reply.body.role = .Some(.Assistant)
+    reply.body.message_id = .Some("prior")
+    reply.body.text = .Some("Earlier")
+    reply.body.created_at = .Some(6)
+    reply.body.streaming = .Some(false)
+    let answered = record_activity(queued.state, reply, facts(6))?
+    let next = turn_ended(answered.state, "run-3", turn(.Completed), start)?
+    assert next.changes.any({ change => change is .Upsert { record: .Run(run), .. } &&
+        run.run_id == "r2" && run.user_message_id == message.message_id && run.status == .Starting &&
+        run.queued_message is .None && run.completed_at is .None })
+    let projected = next_facts(next, 8)
+    assert projected.messages.is_empty() && projected.items.len() == 1
+    let item = projected.items[0]
+    assert item.run_id == .Some("r2") && item.ordinal > activity(answered)[0].ordinal
+    assert item.item_type == .Message && item.body.role == .Some(.User)
+    assert item.body.message_id == .Some(message.message_id.clone()) && item.body.text == .Some(message.text.clone())
+    assert item.body.created_at == .Some(message.created_at) && require_start(next)?.message == message
+}
+
 test "a_queue_edit_keeps_its_spaces_and_removal_finishes_the_pending_attempt" {
     let state = queued_state()?
     let edit = raktar_messages.CommandBody.EditQueuedMessage { thread_id: "t", run_id: "run-5", text: " change " }

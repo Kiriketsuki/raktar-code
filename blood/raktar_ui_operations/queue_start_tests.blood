@@ -1,0 +1,82 @@
+namespace raktar_ui_operations
+
+priv const QUEUED_TEXT: str = "North\nSouth"
+priv const QUEUE_WIDTH: f32 = 640.0
+priv const QUEUE_EPSILON: f32 = 0.01
+
+priv fn queue_rect(data: simd<f32, 4>) -> ui.Rect {
+    let v = std.simd.f32x4.to_array(data)
+    ui.Rect.new(v[0], v[1], v[2], v[3])
+}
+
+priv fn queue_clip(frame: ui.engine.FrameBuffers, run: ui.engine.TextRun) -> ui.Rect {
+    if (run.align & ui.engine.RUN_CLIP_INDEX) == 0 { return queue_rect(run.clip) }
+    let slot = std.simd.f32x4.to_array(run.clip)[0].to_bits()
+    if slot == ui.engine.NO_CLIP { return ui.Rect.zero() }
+    assert slot.to_u64() < frame.clips.len()
+    queue_rect(frame.clips[slot.to_u64()].rect)
+}
+
+priv fn fits_queue(outer: ui.Rect, inner: ui.Rect) -> bool {
+    inner.w > 0.0 && inner.h > 0.0 && inner.x + QUEUE_EPSILON >= outer.x &&
+        inner.y + QUEUE_EPSILON >= outer.y && inner.right() <= outer.right() + QUEUE_EPSILON &&
+        inner.bottom() <= outer.bottom() + QUEUE_EPSILON
+}
+
+// The queue record alone cannot show that the renderer received the label.
+priv fn queue_label(scene: ui.Scene<Message>, app: Example, id: ui.Id, text: str) -> ui.Rect {
+    let decl = scene.slab.v.decl
+    let i = (decl.find(id) ?? ui.NO_NODE).to_u64()
+    assert i < decl.len() && shows(scene, id, text)
+    let frame = ui.engine.FrameBuffers.empty()
+    frame.ensure_for(decl, scene.slab.shown)
+    ui.engine.encode_gpu(decl, scene.slab.shown, app.palette.theme(), mut frame)
+    for run in frame.runs {
+        if run.byte_off != decl.text_at[i] || run.byte_len != decl.text_len[i] { continue }
+        let shift = std.simd.f32x2.to_array(run.shift)
+        let at = queue_rect(run.rect).offset(shift[0], shift[1])
+        let clip = queue_clip(frame, run)
+        assert fits_queue(bounds(scene, id), at) && fits_queue(bounds(scene, root()), at)
+        assert ui.engine.is_no_clip(clip) || fits_queue(clip, at)
+        let ink = (run.rgba[0].to_u32() << 16) | (run.rgba[1].to_u32() << 8) | run.rgba[2].to_u32()
+        assert run.rgba[3] > 0 && ink == app.palette.text
+        assert scene.slab.laid.line[i] > 0.0 && scene.slab.laid.line[i] <= at.w + QUEUE_EPSILON
+        return at
+    }
+    assert false
+    ui.Rect.zero()
+}
+
+test "10 B23 and 11 A4 E9 only the starting message leaves the queue and its count" {
+    let scene = ui.Scene.open<Message>(CAPACITY, QUEUE_WIDTH, HEIGHT)
+    defer scene.close()
+    let app = Example { src: sample()? }
+    queue(mut app.src, 2, QUEUED_TEXT)?
+    queue(mut app.src, 3, "Later")?
+    refresh(mut scene, mut app)
+    assert app.state.rows.len() == 2
+    let queued = app.state.rows[0].row.clone()
+    assert queued.target == run_key("r2") && queued.message_id == "u2" && queued.text == QUEUED_TEXT
+    let first = row(app)
+    let second = row(app, 1)
+    let count = queue_label(scene, app, tail().child("count"), "Queued (2)")
+    let body = queue_label(scene, app, first.child("body"), QUEUED_TEXT)
+    let later = queue_label(scene, app, second.child("body"), "Later")
+    assert bounds(scene, root().child("timeline")).bottom() <= count.y
+    assert count.bottom() <= body.y && body.bottom() <= later.y
+
+    app.src.timeline.runs[0].status = .Completed
+    app.src.timeline.runs[0].completed_at = .Some(app.src.timeline.now)
+    app.src.timeline.runs[1].status = .Starting
+    app.src.timeline.runs[1].ordinal = 4
+    app.src.timeline.runs[1].started_at = .Some(app.src.timeline.now)
+    app.src.timeline.runs[1].queued_message = .None
+    app.src.thread_cursor += 1
+    refresh(mut scene, mut app)
+    assert app.state.header.presented == .Some(queued.target.clone()) && app.state.header.status == "starting"
+    assert app.state.rows.len() == 1 && app.state.rows[0].row.message_id == "u3"
+    assert row(app) == second && scene.rect_of(first) is .None && !shows(scene, tail(), QUEUED_TEXT)
+    let remaining = queue_label(scene, app, tail().child("count"), "Queued (1)")
+    let text = queue_label(scene, app, second.child("body"), "Later")
+    assert remaining.bottom() <= text.y
+}

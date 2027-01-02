@@ -94,7 +94,7 @@ priv fn queued_post(c: ApprovalCase, token: str, name: str, data: str, id: str)
     assert (try raktar_transport.request(call)) is .Err(.Timeout)
 }
 
-priv fn opened_sessions(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn opened_sessions(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let lines = std.sys.Fs.read_text(path)?
     defer std.text.zeroize(mut lines)
     let count = 0u64

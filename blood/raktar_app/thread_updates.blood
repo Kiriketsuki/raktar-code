@@ -7,7 +7,7 @@ priv fn held_selection(app: Desktop, index: u64) -> Option<raktar_view.CatalogTh
     if catalog.environment.environment_id != key.environment_id { return .None }
     if app.thread is .Some(view) && view.timeline.key == key && view.available {
         let row = catalog.readable(key.thread_id)?
-        return .Some(row.clone())
+        return .Some(row.to_owned())
     }
     catalog.opened.clone()
 }

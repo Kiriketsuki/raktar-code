@@ -11,7 +11,7 @@ priv fn thread_for(src: ComposerSource, key: raktar_view.ThreadKey) -> Option<ra
     for item in src.catalogs {
         if item.environment.environment_id != key.environment_id { continue }
         let row = item.readable(key.thread_id)?
-        return .Some(row.clone())
+        return .Some(row.to_owned())
     }
     .None
 }

@@ -1,0 +1,192 @@
+namespace raktar_server
+
+priv const PROMPT_HELD: str = r#"{"stage":"turn_started"}"#
+priv const PERMISSION_HELD: str = r#"{"stage":"request_raised"}"#
+priv const TAIL_NOTICES: u64 = 65
+
+// Do not let the backend read the next permission until the leader has written its complete tail and exited.
+priv layer HoldPermission(move home: str): raktar_runtime.Server
+    needs { raktar_runtime.Server, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let held: std.sync.Mutex<Option<raktar_runtime.StoreReply>> = std.sync.Mutex.new(Option.None)
+
+    fn reply(move response: raktar_runtime.StoreReply) {
+        if response.result is .Ok(.Outcome(saved)) {
+            if saved.record.command_name == "turn_started" { wait_for_parent(home, "read", PROMPT_HELD) }
+            if saved.record.command_name == "request_raised" {
+                held.with { slot => slot = .Some(response.clone()) }
+                signal_stage(PERMISSION_HELD)
+                return
+            }
+        }
+        raktar_runtime.Server.reply(move response)
+    }
+
+    fn stop(cause: raktar_runtime.StopCause, limits: raktar_host.Shutdown) fails { raktar_runtime.Failure } {
+        raktar_runtime.Server.stop(cause, limits)?
+        let .Some(reply) = held.with({ slot => slot.take() }) else { fail raktar_runtime.Failure.Shutdown }
+        raktar_runtime.Server.reply(move reply)
+    }
+    ..
+}
+
+priv fn tail_script(complete: bool) -> str {
+    let end = if complete { r#"{"text":"A complete last line"}"# } else { r#"{"exit":7}"# }
+    """
+    {"turns":[{"messages":[
+      {"delayMs":750,"method":"session/request_permission","wait":false,"params":{
+        "sessionId":"s","options":$ALLOW_ONCE,
+        "toolCall":{"toolCallId":"unanswered","kind":"execute","title":"At exit"}
+      }},
+      {"method":"n","params":{},"times":$TAIL_NOTICES},$end
+    ],"after":[{"exit":7}]}]}
+    """
+}
+
+priv fn stage_tail(c: ApprovalCase, mut server: raktar_host.Child, complete: bool) -> (str, u64, u64)
+    needs { Integration } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad,
+        raktar_crypto.StartupError, raktar_host.HostError, http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let token = desktop(c.port)?
+    let script = std.path.join(c.home, "tail.json")
+    let marker = std.path.join(c.home, "active")
+    std.sys.write_text(script, tail_script(complete))?
+    register_project(c.port, token, c.home)?
+    let wrap = r#"if [ -f "$1" ]; then trap '' TERM; sleep 20 & fi; shift; exec "$@""#
+    configure_peer(c.port, token, "/bin/sh", ["-c", wrap, "peer", marker.clone(), c.peer.clone(),
+        "--script", script, "--log", c.log.clone()])?
+    std.sys.write_text(marker, "start")?
+    create_dialog(c.port, token)?
+    let before = approval_snapshot(c.port, token)?
+    prompt(c.port, token)?
+    assert server.read_control_within(START_NS)? is .Message(start) && start == PROMPT_HELD
+    std.sys.Fs.remove(marker)?
+    let pids = server_children(server.pid())?
+    assert pids.len() == 1
+    let leader = pids[0]
+    let kids = server_children(leader)?
+    assert kids.len() == 1
+    let pipe = std.sys.Fs.read_link("/proc/$leader/fd/0")?
+    let limit = raktar_host.Deadline.after(START_NS)
+    while !limit.is_expired() && !std.sys.Fs.read_text("/proc/$leader/stat")?.contains(") Z ") {
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    assert !limit.is_expired() && owns_pipe(server.pid(), pipe)?
+    std.sys.write_text(std.path.join(c.home, "read"), "now")?
+    assert server.read_control_within(START_NS)? is .Message(opened) && opened == PERMISSION_HELD
+    confirm_group(server.pid(), pipe, leader, kids[0], true)?
+    (token, before.cursor, kids[0])
+}
+
+priv fn check_tail_replay(port: u16, token: str, cursor: u64, after: ApprovalView, complete: bool)
+    needs { ClientHost } fails { std.Malformed, std.json.Bad, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let socket = open_socket(port, pass_for(port, token)?)?
+    defer socket.abort()
+    let resume = "{\"thread_id\":\"thread\",\"cursor\":$cursor,\"wait_for_marker\":true}"
+    subscribe(mut socket, "thread", "tail", resume)?
+    let opened = false
+    let cancelled: Option<str> = .None
+    let ended = false
+    loop {
+        let frame = next_frame(mut socket)?
+        assert frame.name == "thread" && frame.id == .Some("tail")
+        if frame.kind == .Marker { break }
+        let update = std.json.decode<TurnUpdate>(frame.payload)?
+        let event = raktar_messages.decode_event(update.event)?
+        match event.payload {
+            .RequestOpened(row) => {
+                assert !opened && !ended && row.request_id == after.requests[0].request_id
+                opened = true
+            },
+            .RequestCancelled(row) => {
+                assert opened && !ended && cancelled.is_none() && row == after.requests[0]
+                cancelled = event.command_id.clone()
+            },
+            .TurnChanged(turn) => {
+                if turn.status == .Running { continue }
+                assert !ended && cancelled.is_some() && cancelled == event.command_id
+                if complete { assert turn.status == .Completed } else { assert turn.status == .Failed }
+                ended = true
+            },
+            _ => (),
+        }
+    }
+    assert ended
+}
+
+priv fn serve_last_permission(home: str) needs { ServerHost, AddressLookup, raktar_runtime.Control }
+    fails { raktar_runtime.Failure } {
+    let stage = starter(host_facts(VERSION))?
+    let report = provide { Environment(move stage) } {
+        provide { HoldPermission(home.clone()), ReportExpiry } { raktar_runtime.run(options(home), ActionCheck {})? }
+    }
+    assert report.cause == .StopRequest && !report.forced
+}
+
+priv fn stop_at_last_permission(complete: bool) needs { Integration }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError,
+        raktar_crypto.StartupError, raktar_transport.ListenError, raktar_messages.CodecError,
+        http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let c = approval_case(dir.path())?
+    let server = launch_delayed(c)?
+    defer server.dispose()?
+    let (token, cursor, child) = stage_tail(c, mut server, complete)?
+    let start = raktar_host.now_ns()
+    let limits = raktar_host.Shutdown.at(start)
+    send_line(mut server, r#"{"kind":"stop_request"}"#)?
+    wait_stopped(mut server, c.home, limits)?
+    assert wait_for_exit(child, limits.end)?
+    let elapsed = raktar_host.now_ns() - start
+    assert elapsed < STOP_LIMIT_NS && peer_results(c.log)?.replies == 0
+    let next = test_port()?
+    let restarted = launch_server(c.home, next, false)?
+    defer restarted.dispose()?
+    let after = approval_snapshot(next, token)?
+    let view_ = after.projection
+    let name = if complete { "tail-reply" } else { "tail-exit" }
+    let errors = [row.clone() for row in view_.items if row.item_type == .Error]
+    let run = std.Name.name(view_.runs[0].status)
+    let attempt = std.Name.name(view_.attempts[0].status)
+    stop_report(name, "elapsed_ns=$elapsed exit=0 child=gone replies=0 run=$run attempt=$attempt errors=${errors.len()}")?
+    check_tail_result(view_, complete)
+    check_tail_replay(next, token, cursor, view_, complete)?
+    stop_child(mut restarted, c.home)?
+}
+
+priv fn check_tail_result(view_: ApprovalView, complete: bool) {
+    assert view_.requests.len() == 1 && view_.thread.pending_request.is_none() && view_.requests[0].status == .Cancelled
+    let items = [row.clone() for row in view_.items if row.item_type == .Request]
+    assert items.len() == 1 && items[0].status == .Cancelled && items[0].item_id == view_.requests[0].turn_step_id
+    assert !view_.items.any({ row => row.item_type == .Notice })
+    let errors = [row.clone() for row in view_.items if row.item_type == .Error]
+    assert view_.runs.len() == 1 && view_.attempts.len() == 1
+    if complete {
+        assert view_.runs[0].status == .Completed && view_.attempts[0].status == .Completed && view_.thread.status == .Completed
+        assert errors.is_empty() && view_.items.any({ row =>
+            row.body.role == .Some(.Assistant) && row.body.text == .Some("A complete last line")
+        })
+    } else {
+        assert view_.runs[0].status == .Failed && view_.attempts[0].status == .Failed && view_.thread.status == .Failed
+        assert errors.len() == 1 && errors[0].body.error_code == .Some("transport")
+        assert errors[0].body.text is .Some(text) && text.contains("Exit code 7.")
+    }
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "05 E4 B146 the last permission cannot hide an earlier exit during a store wait" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_last_permission(home)? }
+        else { stop_at_last_permission(false)? }
+    }
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "05 B146 the last permission cannot hide a complete reply beyond the read batch" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_last_permission(home)? }
+        else { stop_at_last_permission(true)? }
+    }
+}

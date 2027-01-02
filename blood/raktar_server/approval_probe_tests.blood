@@ -1,0 +1,140 @@
+namespace raktar_server
+
+// Only the ready check gets a child. It outlives the leader without keeping either output pipe open.
+priv fn check_with_orphan(c: ApprovalCase, pid: u64) -> (str, ApprovalSnapshot, u64, u64)
+    needs { Integration } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow, std.json.Bad,
+        raktar_crypto.StartupError, raktar_messages.CodecError, http.WsConnError, raktar_wire.ErrorPayload,
+        raktar_transport.ClientError } {
+    let token = desktop(c.port)?
+    let script = std.path.join(c.home, "pair.json")
+    let marker = std.path.join(c.home, "checking")
+    std.sys.write_text(script, approval_script())?
+    register_project(c.port, token, c.home)?
+    let wrapper = r#"if [ -f "$1" ]; then trap '' TERM; sleep 20 </dev/null >/dev/null 2>&1 & fi; shift; exec "$@""#
+    configure_peer(c.port, token, "/bin/sh", ["-c", wrapper, "peer", marker.clone(), c.peer.clone(),
+        "--script", script, "--log", c.log.clone()])?
+    create_dialog(c.port, token)?
+    wait_for_approvals(c.port, token)?
+    let before = approval_snapshot(c.port, token)?
+    assert before.projection.requests.len() == APPROVAL_COUNT
+    let live = server_children(pid)?
+    assert live.len() == 1
+    std.sys.write_text(marker, "start")?
+    start_slow_check(c, token)?
+    std.sys.Fs.remove(marker)?
+    let probes = [p for p in server_children(pid)? if p != live[0]]
+    assert probes.len() == 1
+    let children = server_children(probes[0])?
+    assert children.len() == 1
+    let pipe = std.sys.Fs.read_link("/proc/${probes[0]}/fd/0")?
+    assert owns_pipe(pid, pipe)?
+    std.sys.Process.kill(probes[0], CRASH_SIGNAL)?
+    confirm_group(pid, pipe, probes[0], children[0], true)?
+    assert raktar_host.owner_alive(live[0])? && peer_results(c.log)?.replies == 0
+    (token, before, live[0], children[0])
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "05 B214 B215 an exited ready check with a surviving child leaves time to save the other approvals" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let c = approval_case(dir.path())?
+        let server = launch_server(c.home, c.port)?
+        defer server.dispose()?
+        let (token, before, agent, descendant) = check_with_orphan(c, server.pid())?
+        let start = raktar_host.now_ns()
+        send_line(mut server, r#"{"kind":"stop_request"}"#)?
+        let early = wait_for_exit(descendant, raktar_host.Deadline.from_start(start, CHECK_EXIT_NS))?
+        let checked = raktar_host.now_ns() - start
+        let status = server.wait_until(raktar_host.Deadline.from_start(start, PARENT_WAIT_NS))?
+        let elapsed = raktar_host.now_ns() - start
+        let .Code(code) = status else { fail invalid() }
+        let live = raktar_host.owner_alive(descendant)?
+        if live { std.sys.Process.kill(descendant, CRASH_SIGNAL)? }
+        let owner = std.sys.Fs.exists(std.path.join(c.home, "owner.json"))?
+        let peer = peer_results(c.log)?
+        let next = test_port()?
+        let restarted = launch_server(c.home, next, false)?
+        defer restarted.dispose()?
+        let after = approval_snapshot(next, token)?
+        let saved = std.Name.name(after.projection.requests[0].status)
+        let details = "check_ns=$checked child_alive=$live replies=${peer.replies} owner_present=$owner saved=$saved"
+        stop_report("check-child", "elapsed_ns=$elapsed exit=$code $details")?
+        check_recovered_work(before.projection, after.projection)
+        check_approval_rows(before.projection, after.projection, .Cancelled)
+        check_approval_replay(next, token, before.cursor, after.projection)?
+        stop_child(mut restarted, c.home)?
+        assert code == 0 && early && elapsed < STOP_LIMIT_NS && !owner && !live && !raktar_host.owner_alive(agent)?
+        assert peer.checking && !peer.late_check && peer.first_cancelled == 1 && peer.cancelled == 1 && peer.replies == APPROVAL_COUNT
+    }
+}
+
+priv fn open_settings_group(c: ApprovalCase) -> (str, ApprovalSnapshot) needs { Integration }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_crypto.StartupError, raktar_messages.CodecError,
+        http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let token = desktop(c.port)?
+    let script = std.path.join(c.home, "pair.json")
+    let marker = std.path.join(c.home, "running")
+    let call = r#"{"sessionUpdate":"tool_call","toolCallId":"work","kind":"execute","status":"in_progress","title":"List"}"#
+    let input = approval_script().replace(r#""messages":["#, "\"messages\":[{\"update\":$call},")
+    std.sys.write_text(script, input)?
+    register_project(c.port, token, c.home)?
+    let wrapper = r#"if [ -f "$1" ]; then trap '' TERM; sleep 20 </dev/null >/dev/null 2>&1 & fi; shift; exec "$@""#
+    configure_peer(c.port, token, "/bin/sh", ["-c", wrapper, "peer", marker.clone(), c.peer.clone(),
+        "--script", script, "--log", c.log.clone()])?
+    std.sys.write_text(marker, "start")?
+    create_dialog(c.port, token)?
+    wait_for_approvals(c.port, token)?
+    std.sys.Fs.remove(marker)?
+    let before = approval_snapshot(c.port, token)?
+    assert before.projection.items.any({ item => item.item_type == .Command && item.status == .Running })
+    (token, before)
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "05 B207 a stop during settings group cleanup preserves the failure and interrupts the open tool" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let c = approval_case(dir.path())?
+        let server = launch_server(c.home, c.port)?
+        defer server.dispose()?
+        let (token, before) = open_settings_group(c)?
+        let leaders = server_children(server.pid())?
+        assert leaders.len() == 1
+        let leader = leaders[0]
+        let children = server_children(leader)?
+        assert children.len() == 1
+        let pipe = std.sys.Fs.read_link("/proc/$leader/fd/0")?
+        assert owns_pipe(server.pid(), pipe)?
+        let config = raktar_messages.ProviderConfigInput { provider_id: LOCAL, enabled: false, executable: c.peer.clone() }
+        let _ = command(c.port, token, "local-agent-settings-update", std.json.encode(config), "disable")?
+        assert wait_for_exit(leader, raktar_host.Deadline.after(START_NS))?
+        confirm_group(server.pid(), pipe, leader, children[0], true)?
+        let peer = peer_results(c.log)?
+        assert peer.first_cancelled == 1 && peer.cancelled == 1 && peer.replies == APPROVAL_COUNT
+        let start = raktar_host.now_ns()
+        let limits = raktar_host.Shutdown.at(start)
+        send_line(mut server, r#"{"kind":"stop_request"}"#)?
+        wait_stopped(mut server, c.home, limits)?
+        assert wait_for_exit(children[0], limits.end)?
+        let elapsed = raktar_host.now_ns() - start
+        assert elapsed < STOP_LIMIT_NS
+        let next = test_port()?
+        let restarted = launch_server(c.home, next, false)?
+        defer restarted.dispose()?
+        let after = approval_snapshot(next, token)?
+        let view_ = after.projection
+        let .Some(tool) = view_.items.find({ item => item.item_type == .Command }) else { fail invalid() }
+        let status = "run=${std.Name.name(view_.runs[0].status)} tool=${std.Name.name(tool.status)}"
+        stop_report("settings-group", "elapsed_ns=$elapsed exit=0 child=gone replies=2 $status")?
+        check_settings_failure(before.projection, view_)
+        assert tool.status == .Interrupted && before.projection.items.any({ item => item.item_id == tool.item_id })
+        check_approval_rows(before.projection, view_, .Cancelled)
+        check_approval_replay(next, token, before.cursor, view_, .None, .Failed)?
+        stop_child(mut restarted, c.home)?
+    }
+}

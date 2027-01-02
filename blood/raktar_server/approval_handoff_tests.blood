@@ -217,6 +217,11 @@ priv layer HeldChoice(move path: str, move ready: std.sync.Sink<()>, move handof
 priv fn check_choice(choice: Choice, after: ApprovalView, decision: raktar_messages.ApprovalDecision = .Approve,
     remaining: raktar_messages.RequestStatus = .Cancelled) {
     check_recovered_work(choice.before.projection, after)
+    check_choice_rows(choice, after, decision, remaining)
+}
+
+priv fn check_choice_rows(choice: Choice, after: ApprovalView, decision: raktar_messages.ApprovalDecision,
+    remaining: raktar_messages.RequestStatus) {
     assert after.thread.pending_request.is_none() && after.requests.len() == APPROVAL_COUNT
     let answered = 0u64
     for item in after.requests {

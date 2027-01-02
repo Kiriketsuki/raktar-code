@@ -175,6 +175,21 @@ priv fn stop_crossing(c: ApprovalCase, mut child: raktar_host.Child, mode: BusyW
     crossing_exit(c, mut child, mode)?
 }
 
+priv fn check_settings_failure(before: ApprovalView, after: ApprovalView) {
+    assert after.runs.len() == 2 && after.thread.status == .Failed && after.thread.pending_request.is_none()
+    let run = after.runs[0]
+    assert run.run_id == before.runs[0].run_id && run.status == .Failed && run.completed_at.is_some()
+    assert after.attempts.any({ row =>
+        run.current_attempt == .Some(row.attempt_id.clone()) && row.status == .Failed && row.completed_at.is_some()
+    })
+    assert after.runs[1].status == .Queued && after.runs[1].on_hold
+    assert after.runs[1].queued_message == before.runs[1].queued_message
+    assert !after.items.any({ row => row.item_type == .Notice })
+    let errors = [row.clone() for row in after.items if row.item_type == .Error]
+    assert errors.len() == 1 && errors[0].status == .Failed && errors[0].run_id == .Some(run.run_id.clone())
+    assert errors[0].attempt_id == run.current_attempt && errors[0].body.text is .Some(text) && text.contains("settings changed")
+}
+
 priv fn check_crossing(mode: BusyWrite) needs { Integration }
     fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError,
         raktar_crypto.StartupError, raktar_runtime.Failure, raktar_transport.ListenError, raktar_messages.CodecError,
@@ -202,8 +217,19 @@ priv fn check_crossing(mode: BusyWrite) needs { Integration }
     defer restarted.dispose()?
     let after = approval_snapshot(next, token)?
     let remaining: raktar_messages.RequestStatus = if mode == .Settings { .Cancelled } else { .Expired }
-    check_approval_replay(next, token, before.cursor, after.projection, .Some("locked"))?
-    check_choice(Choice { token, before, request_id }, after.projection, .Approve, remaining)
+    let choice = Choice { token, before, request_id }
+    if mode == .Settings {
+        let status = std.Name.name(after.projection.runs[0].status)
+        let notices = [row.clone() for row in after.projection.items if row.item_type == .Notice]
+        let errors = [row.clone() for row in after.projection.items if row.item_type == .Error]
+        stop_report("settings-result", "elapsed_ns=$elapsed run=$status errors=${errors.len()} notices=${notices.len()}")?
+        check_settings_failure(choice.before.projection, after.projection)
+        check_approval_replay(next, choice.token, choice.before.cursor, after.projection, .Some("locked"), .Failed)?
+    } else {
+        check_recovered_work(choice.before.projection, after.projection)
+        check_approval_replay(next, choice.token, choice.before.cursor, after.projection, .Some("locked"))?
+    }
+    check_choice_rows(choice, after.projection, .Approve, remaining)
     stop_child(mut restarted, c.home)?
     let name = match mode { .Settings => "settings-choice", .Check => "check-write",
         .Conversation => "conversation-write", .WalCheck => "wal-check-write" }

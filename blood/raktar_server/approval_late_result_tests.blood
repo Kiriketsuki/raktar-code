@@ -28,7 +28,8 @@ priv layer FinishAfterCommand(move home: str): raktar_runtime.Server
         if response.result is .Ok(.Outcome(saved)) && saved.record.command_id == "end-active" {
             assert (try std.sys.write_text(std.path.join(home, GATED_RELEASE), "finish")).is_ok()
             assert (try wait_gate(home, GATED_WRITTEN)).is_ok()
-            assert (try wait_late_exit(home)).is_ok()
+            let exited: Option<()> = try wait_late_exit(home)
+            assert exited.is_some()
         }
         raktar_runtime.Server.reply(move response)
     }

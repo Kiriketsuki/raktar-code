@@ -19,11 +19,9 @@ priv fn check_move_approval() needs { ProviderHost, std.r#test.Asserts }
     fails { raktar_provider_acp.ProtocolError, ProviderError, raktar_messages.CodecError }
 {
     let worker = approval_worker(.AcceptEdits)
-    let params = """
-        {"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"m","kind":"move",
-         "locations":[{"path":"before"}],"rawInput":{"ops":[{"filePath":"nested"},{"oldPath":"~/old"}]}}}
-        """
-    worker.notice(jsonrpc.Notification { method: "session/update", params: .Some(move params) }, at(0))
+    let input = r#"{"ops":[{"filePath":"nested"},{"oldPath":"~/old"}]}"#
+    let move_call = r#"{"sessionUpdate":"tool_call","toolCallId":"m","kind":"move","locations":[{"path":"before"}]"#
+    session_update(mut worker, "$move_call,\"rawInput\":$input}", 0)?
     let tool = """
         {"toolCallId":"m","locations":[{"path":"before"}],
          "content":[{"type":"diff","path":"draft:part","newText":"new"}],"rawInput":{"file_path":"after"}}

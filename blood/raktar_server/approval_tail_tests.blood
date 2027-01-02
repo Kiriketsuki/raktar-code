@@ -192,8 +192,24 @@ priv fn serve_last_permission(home: str, mode: TailWait = .Permission) needs { S
     assert report.cause == .StopRequest && !report.forced
 }
 
+priv fn record_writer_exit(mut server: raktar_host.Child, home: str, child: u64, start: u64)
+    needs { Integration } fails { std.sys.IoError, std.os.Errno, raktar_host.HostError } {
+    let status = server.wait_until(raktar_host.Deadline.from_start(start, PARENT_WAIT_NS))?
+    let elapsed = raktar_host.now_ns() - start
+    let live = raktar_host.owner_alive(child)?
+    let owner = std.sys.Fs.exists(std.path.join(home, "owner.json"))?
+    let code = match status { .Code(value) => value, _ => std.u32.MAX }
+    if code != 0 || elapsed >= STOP_LIMIT_NS {
+        if live { std.sys.Process.kill(child, CRASH_SIGNAL)? }
+        stop_report("tail-writer", "elapsed_ns=$elapsed exit=$code child_alive=$live owner_present=$owner")?
+    }
+    assert code == 0 && !owner && elapsed < STOP_LIMIT_NS
+    let lock = raktar_host.acquire_home(home)?
+    lock.release()?
+}
+
 priv fn stop_at_last_permission(complete: bool, mode: TailWait = .Permission) needs { Integration }
-    fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError,
+    fails { std.sys.IoError, std.os.Errno, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError,
         raktar_crypto.StartupError, raktar_transport.ListenError, raktar_messages.CodecError,
         http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let dir = std.test.TempDir.new()?
@@ -205,7 +221,8 @@ priv fn stop_at_last_permission(complete: bool, mode: TailWait = .Permission) ne
     let start = raktar_host.now_ns()
     let limits = raktar_host.Shutdown.at(start)
     send_line(mut server, r#"{"kind":"stop_request"}"#)?
-    wait_stopped(mut server, c.home, limits)?
+    if mode == .Writer { record_writer_exit(mut server, c.home, child, start)? }
+    else { wait_stopped(mut server, c.home, limits)? }
     assert wait_for_exit(child, limits.end)?
     let elapsed = raktar_host.now_ns() - start
     assert elapsed < STOP_LIMIT_NS && peer_results(c.log)?.replies == 0

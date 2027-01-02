@@ -106,7 +106,7 @@ priv fn stage_choices(c: ApprovalCase, mut server: raktar_host.Child, token: str
         raktar_messages.CodecError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     if mode is .Unclaimed | .Fatal { queue_side(c, mut server, token)? }
     block_write(c, token, .Answer, before)?
-    if mode == .Unclaimed { std.sys.write_text(std.path.join(c.home, "side"), "release")? }
+    if mode is .Unclaimed | .Fatal { std.sys.write_text(std.path.join(c.home, "side"), "release")? }
     assert server.read_control_within(START_NS)? is .Message(choice) && choice == CHOICE_COMMITTED
     assert peer_results(c.log)?.replies == 0
     if mode == .Completed {

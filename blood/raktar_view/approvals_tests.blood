@@ -56,6 +56,28 @@ test "cards_prefer_command_text_sanitize_reasons_and_keep_all_file_paths" {
         "Expected ${full.hidden_units} hidden units on the card. Found ${bounded.detail.hidden_units}.")
 }
 
+test "file_changes_keep_the_paths_command_and_choices_without_a_blank_reason" {
+    let input = test_approval("q")
+    input.request.kind = .FileChange
+    input.body.request_kind = .Some(.FileChange)
+    input.body.changed_files = ["file.txt"]
+    input.body.paths_unknown = true
+    let machine = test_environment("local")
+    let absent: Vec<Option<str>> = [
+        .None, .Some(""), .Some("   "), .Some(" \t\n\u{2003}"), .Some(std.text.repeat(" ", APPROVAL_TEXT_UNITS + 1)),
+    ]
+    for reason in absent {
+        input.body.reason = reason.clone()
+        let card = approval_card(input, machine)
+        assert card.detail.plain() == "file.txt\ncommand" && card.paths_unknown && card.actions == .Enabled
+        std.r#test.assert_msg(card.reason.spans.is_empty(), "The file change card kept a blank reason.")
+    }
+    input.body.reason = .Some(" first\u{202E}second\u{200B}third ")
+    assert approval_card(input, machine).reason.plain() == " firstU+202EsecondU+200Bthird "
+    input.body.reason = .Some("\r\u{2028}")
+    assert approval_card(input, machine).reason.plain() == "\\rU+2028"
+}
+
 test "stale_cards_hide_actions_and_lost_connections_keep_scoped_actions" {
     let input = test_approval("q")
     let machine = test_environment("local")

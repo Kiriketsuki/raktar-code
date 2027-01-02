@@ -71,12 +71,7 @@ test "the scene can reach the retained tail of a cut command with bounded scene 
     assert scene.control(approve(app)) is .Some(_)
 }
 
-test "the approval reason shows both character names between the words in reading order" {
-    let scene = ui.Scene.open<Message>(CAPACITY, 640.0, 540.0)
-    defer scene.close()
-    let app = Example { src: source()? }
-    app.src.timeline.items[0].body.reason = .Some("first\u{202E}second\u{200B}third")
-    refresh(mut scene, mut app)
+priv fn check_reason_order(scene: ui.Scene<Message>, app: Example) {
     let label = row(app).child("reason-label")
     assert shows(scene, label, "Reason")
     let reason = row(app).child("reason")
@@ -108,6 +103,34 @@ test "the approval reason shows both character names between the words in readin
         count += 1
     }
     assert count == expected.len()
+}
+
+priv fn check_waiting_command(scene: ui.Scene<Message>, app: Example) {
+    assert shows(scene, row(app).child("detail"), "echo hello")
+    assert scene.control(approve(app)) is .Some(_) && scene.control(decline(app)) is .Some(_)
+}
+
+test "a waiting card names invisible characters in order and hides a blank reason" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 640.0, 540.0)
+    defer scene.close()
+    let app = Example { src: source()? }
+    app.src.timeline.items[0].body.reason = .Some("first\u{202E}second\u{200B}third")
+    refresh(mut scene, mut app)
+    check_waiting_command(scene, app)
+    check_reason_order(scene, app)
+
+    let absent: Vec<Option<str>> = [.None, .Some(""), .Some("   "), .Some("\t\n"), .Some("\u{00A0}\u{3000}")]
+    for reason in absent {
+        app.src.timeline.items[0].body.reason = reason.clone()
+        refresh(mut scene, mut app)
+        check_waiting_command(scene, app)
+        let label = row(app).child("reason-label")
+        std.r#test.assert_msg(scene.slab.v.decl.find(label) is .None,
+            "The waiting card shows a Reason heading for a blank reason.")
+        assert scene.slab.v.decl.find(row(app).child("reason")) is .None
+        assert scene.a11y.curr.find(label) is .None
+        assert app.state.rows[0].reason.spans.is_empty()
+    }
 }
 
 test "the detail and reason use a distinct style for control names" {

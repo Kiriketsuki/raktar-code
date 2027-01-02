@@ -143,14 +143,15 @@ test "a delayed route removal cannot undo a newer Pin in the window" {
     }
 }
 
-priv fn late_setting_error(store: raktar_device.DeviceStore, pin: bool)
+priv fn late_setting_error(store: raktar_device.DeviceStore, pin: bool, first_identity: bool)
     needs { ActionHost } fails { raktar_client.Failure, std.json.Bad } {
     let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, secure: true,
         started: true, entries_loaded: true }
     defer close_pool(move pool)
     assert add_remote(mut pool, saved_machine("previous")) == .Some(true)
     let app = fixture()
-    let _ = panel_machine(mut app)?
+    if first_identity { app.page.catalogs[0].environment.environment_id = "" }
+    else { let _ = panel_machine(mut app)? }
     loaded_settings(mut pool, mut app)
     let scene = test_scene(1680.0, 960.0)
     defer scene.close()
@@ -161,15 +162,22 @@ priv fn late_setting_error(store: raktar_device.DeviceStore, pin: bool)
     else { assert work.intent is .Environment { action: .Switch(true), .. } }
     let batch = Batch {}
     process_pulse(mut pool, Pulse { thread: .None, access: "", jobs: [work.clone()] }, mut batch)
-    leave_removal_settings(mut scene, mut app)
+    let leave = !first_identity || !pin
+    if leave { leave_removal_settings(mut scene, mut app) }
     if batch.results.is_empty() { batch = await_removal(mut pool, work)? }
     assert batch.results.len() == 1 && batch.results[0].result is .AccessError(.Save)
+    if first_identity {
+        assert app.access_data.local.environment_id.is_empty()
+        batch.catalog.push(.{ machine: .{ environment_id: "local", local: true,
+            display_name: "Local", connection: .Connected }, live: true })
+    }
     let generation = app.connection
     apply_batch(mut app, move batch, generation)
     paint(mut scene, mut app)
     let message = "This device could not save the change."
-    assert !app.settings.modal.open && has_label(scene, notices_root(), message)
+    assert app.settings.modal.open == !leave && has_label(scene, notices_root(), message)
     assert app.settings.notices().len() == 1 && app.settings.notices()[0].message == message
+    assert app.access_data.local.environment_id == "local" && !complete(mut app, work.key, .Done)
     let row = app.access_data.entries[0]
     assert !row.machine.pinned && row.machine.connection == .Off
     dispatch(mut app, .OpenSettings { page: .Environments })
@@ -179,7 +187,7 @@ priv fn late_setting_error(store: raktar_device.DeviceStore, pin: bool)
     assert app.settings.notices().len() == 1
 }
 
-priv fn refused_setting(pin: bool)
+priv fn refused_setting(pin: bool, first_identity: bool = false)
     needs { ActionHost, std.sys.Env }
     fails { std.sys.IoError, std.json.Bad, raktar_device.DeviceError, raktar_client.Failure } {
     let home = std.test.TempDir.with_prefix("refuse-setting")?
@@ -189,7 +197,7 @@ priv fn refused_setting(pin: bool)
     let _ = store.load_environments()?.put_entry(entry)?
     // Both the bridge and the client worker need the same refusal.
     provide { RefuseEntryWrites } {
-        provide { raktar_device.SecureBackend.Worker } { late_setting_error(store, pin)? }
+        provide { raktar_device.SecureBackend.Worker } { late_setting_error(store, pin, first_identity)? }
     }
     assert store.load_environments()?.entries == [entry.clone()]
 }
@@ -200,4 +208,12 @@ test "a refused Pin shows one notice after leaving Settings and keeps the saved 
 
 test "a refused switch shows one notice after leaving Settings and keeps the saved state" {
     provide { ActionFixture } { refused_setting(false)? }
+}
+
+test "the first local identity keeps the refusal of a remote Pin in Environments" {
+    provide { ActionFixture } { refused_setting(true, true)? }
+}
+
+test "the first local identity keeps the refusal of a remote Connect after leaving Settings" {
+    provide { ActionFixture } { refused_setting(false, true)? }
 }

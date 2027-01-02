@@ -1,0 +1,123 @@
+namespace raktar_app
+
+priv const ACCESS_DENIED: str = "This session lacks permission for that action."
+priv const SETTINGS_REFUSAL: str = "The server rejected the settings file (settings-file-rejected)."
+
+priv fn start_access_rename(mut scene: ui.Scene<Message>, mut app: Desktop, id: str, name: str)
+    -> raktar_shell.EventKey needs { raktar_ui_access.Crypto } {
+    press_access(mut scene, mut app, .Menu(id.clone()))
+    press_access(mut scene, mut app, .Rename(id.clone()))
+    assert app.access.modal() && !access_enabled(app, .Submit)
+    let source = app.access_data.clone()
+    app.access.edit(source, .Primary, name)
+    paint(mut scene, mut app)
+    press_access(mut scene, mut app, .Submit)
+    assert app.outgoing.len() == 1 && app.outgoing[0].owner is .Access(_)
+    assert app.outgoing[0].intent is .Dispatch(cmd) && cmd.environment_id == id &&
+        cmd.body is .SaveServerSettings { display_name: .Some(value), .. } && value == name
+    assert app.access.modal() && !access_enabled(app, .Submit) && !access_enabled(app, .Field(.Primary))
+    app.outgoing[0].key
+}
+
+priv fn leave_rename(mut scene: ui.Scene<Message>, mut app: Desktop) needs { raktar_ui_access.Crypto } {
+    press_access(mut scene, mut app, .Cancel)
+    assert !app.access.modal()
+    leave_removal_settings(mut scene, mut app)
+}
+
+priv fn rename_with_peer(store: raktar_device.DeviceStore, lose_scope: bool, leave: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = wire_catalog(store)?
+    let scene = test_scene(1600.0, 1100.0)
+    defer scene.close()
+    open_access_page(mut scene, mut desk.app, .Access)
+    turn(mut desk)
+    let now = desk_time(desk)
+    desk.peer.answer_access(now)?
+    turn(mut desk)
+    paint(mut scene, mut desk.app)
+    let before = desk.app.access_data.local.display_name.clone()
+    let key = start_access_rename(mut scene, mut desk.app, "east", "Garden")
+    if lose_scope { desk.peer.read_only(now)? }
+    turn(mut desk)
+    if !lose_scope {
+        assert desk.link.waiting.len() == 1 && desk.link.waiting[0].key == key
+        if leave { leave_rename(mut scene, mut desk.app) }
+        desk.peer.refuse_rename(now, !leave)?
+        turn(mut desk)
+    }
+    paint(mut scene, mut desk.app)
+    assert desk.app.pending.is_empty() && desk.link.waiting.is_empty()
+    assert desk.app.access_data.local.display_name == before
+    let message = if leave { SETTINGS_REFUSAL } else { ACCESS_DENIED }
+    check_access_notice(scene, desk.app, message)
+    assert !complete(mut desk.app, key, .Committed(9))
+    if leave {
+        assert !desk.app.settings.modal.open && !desk.app.access.modal()
+        return
+    }
+    assert desk.app.access.modal() && has_label(scene, access_root(), message)
+    assert access_enabled(desk.app, .Field(.Primary)) && access_enabled(desk.app, .Submit) == !lose_scope
+    if lose_scope {
+        assert has_label(scene, access_root(), "Ask for settings-update permission to rename this environment.")
+        no_request(mut desk)?
+    } else {
+        press_access(mut scene, mut desk.app, .Submit)
+        assert desk.app.outgoing.len() == 1 && desk.app.outgoing[0].key != key
+        assert desk.app.outgoing[0].intent is .Dispatch(cmd) && cmd.body is .SaveServerSettings { display_name: .Some("Garden"), .. }
+    }
+}
+
+test "a server denial keeps the Rename text available for a permitted retry" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("rename-denied")?
+        defer home.close_quiet()
+        rename_with_peer(.{ directory: home.path().clone() }, false, false)?
+    }
+}
+
+test "loss of settings permission before submission keeps Rename open with Save disabled" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("rename-scope")?
+        defer home.close_quiet()
+        rename_with_peer(.{ directory: home.path().clone() }, true, false)?
+    }
+}
+
+test "a failed Rename after Settings closes shows the public settings rejection in the window" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("rename-rejected")?
+        defer home.close_quiet()
+        rename_with_peer(.{ directory: home.path().clone() }, false, true)?
+    }
+}
+
+priv fn remote_rename(mut scene: ui.Scene<Message>, mut app: Desktop, name: str) -> raktar_shell.EventKey
+    needs { raktar_ui_access.Crypto } {
+    open_access_page(mut scene, mut app, .Environments)
+    app.access_data.entries[0].machine.scopes = .Some(["state-read", "settings-update"])
+    reconcile(mut app)
+    paint(mut scene, mut app)
+    let key = start_access_rename(mut scene, mut app, "away", name)
+    app.outgoing = []
+    key
+}
+
+test "a late Rename failure warns once without releasing a later save for the same entry" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene(1600.0, 1100.0)
+        defer scene.close()
+        let old = remote_rename(mut scene, mut app, "Garage")
+        leave_rename(mut scene, mut app)
+        let next = remote_rename(mut scene, mut app, "Studio")
+        assert next != old && complete(mut app, old, .ScopeDenied)
+        paint(mut scene, mut app)
+        check_access_notice(scene, app, ACCESS_DENIED)
+        assert !has_label(scene, access_root(), ACCESS_DENIED)
+        assert app.access.modal() && !access_enabled(app, .Submit) && !access_enabled(app, .Field(.Primary))
+        assert !complete(mut app, old, .Committed(9)) && complete(mut app, next, .Committed(10))
+        paint(mut scene, mut app)
+        assert !app.access.modal() && app.pending.is_empty() && app.settings.notices().len() == 1
+    }
+}

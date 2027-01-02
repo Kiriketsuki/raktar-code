@@ -1,0 +1,166 @@
+namespace raktar_app
+
+priv const MISSING_ACCESS_REPLY: str = "No reply arrived in time. Check the list before you try again."
+
+priv fn revoke_page(mut scene: ui.Scene<Message>, mut app: Desktop) needs { raktar_ui_access.Crypto } {
+    app.now = INVITE_NOW
+    app.page.catalogs[0].environment.scopes = .Some(["state-read", "sessions-read", "sessions-manage"])
+    app.access_data.stream = timed_access()
+    open_access_page(mut scene, mut app, .Access)
+    press_access(mut scene, mut app, .Lists)
+}
+
+priv fn pending_revoke(mut scene: ui.Scene<Message>, mut app: Desktop, action: raktar_ui_access.Action)
+    -> raktar_shell.EventKey needs { raktar_ui_access.Crypto } {
+    press_access(mut scene, mut app, action)
+    assert !access_enabled(app, action)
+    let pulse = work_pulse(mut app)
+    app.outgoing = []
+    assert pulse.jobs.len() == 1 && pulse.jobs[0].intent is .Access { action: change, .. } &&
+        change is .RevokeInvitation(_) | .RevokeSession(_) | .RevokeOthers
+    pulse.jobs[0].key
+}
+
+priv fn late_revoke(action: raktar_ui_access.Action, revisit: bool) needs { raktar_ui_access.Crypto } {
+    let scene = test_scene(1720.0, 1240.0)
+    defer scene.close()
+    let app = fixture()
+    revoke_page(mut scene, mut app)
+    let first = pending_revoke(mut scene, mut app, action)
+    leave_removal_settings(mut scene, mut app)
+    if revisit { revoke_page(mut scene, mut app) }
+    let next: Option<raktar_shell.EventKey> = if revisit {
+        .Some(pending_revoke(mut scene, mut app, action))
+    } else { .None }
+    assert complete(mut app, first, refusal(.Timeout, true))
+    paint(mut scene, mut app)
+    check_access_notice(scene, app, MISSING_ACCESS_REPLY)
+    assert app.settings.modal.open == revisit && !complete(mut app, first, .Done)
+    if !revisit { revoke_page(mut scene, mut app) }
+    assert !has_label(scene, access_root(), MISSING_ACCESS_REPLY)
+    assert access_enabled(app, action) == !revisit
+    if next is .Some(key) {
+        assert key != first && complete(mut app, key, refusal(.MissingScope, true))
+        paint(mut scene, mut app)
+        assert has_label(scene, access_root(), ACCESS_DENIED) && access_enabled(app, action)
+        assert app.settings.notices().len() == 2 && app.settings.notices()[0].message == ACCESS_DENIED
+    }
+    assert app.outgoing.is_empty() && app.pending.is_empty()
+}
+
+test "a late invitation revoke failure warns once and leaves a later visit independent" {
+    provide { raktar_ui_access.Crypto } { late_revoke(.RevokeInvite("new"), false) }
+}
+
+test "a late session revoke failure cannot release a later revoke of the same row" {
+    provide { raktar_ui_access.Crypto } { late_revoke(.RevokeSession("session-2"), true) }
+}
+
+test "a late bulk revoke failure cannot put an error above the next access list" {
+    provide { raktar_ui_access.Crypto } { late_revoke(.Others, true) }
+}
+
+test "a session change during revoke keeps the timeout without carrying over a code or permission" {
+    provide { raktar_ui_access.Crypto } {
+        let scene = test_scene(1720.0, 1240.0)
+        defer scene.close()
+        let app = fixture()
+        revoke_page(mut scene, mut app)
+        let action = raktar_ui_access.Action.RevokeInvite("new")
+        let first = pending_revoke(mut scene, mut app, action)
+        let remote = app.access_data.local.clone()
+        remote.scopes = .Some(["state-read", "sessions-read"])
+        let data = Snapshot { machine: remote, live: true, epoch: 2, access: .Some(timed_access()) }
+        let generation = app.connection
+        apply_batch(mut app, Batch { catalog: [data], results: [.{ key: first, result: .TimedOut }] }, generation)
+        paint(mut scene, mut app)
+        check_access_notice(scene, app, MISSING_ACCESS_REPLY)
+        assert !has_label(scene, access_root(), MISSING_ACCESS_REPLY) && !access_enabled(app, .Others)
+        press_access(mut scene, mut app, .Lists)
+        assert !access_enabled(app, action) && !access_enabled(app, .CopyCode("new"))
+        assert has_label(scene, access_root(), raktar_view.CODE_UNAVAILABLE)
+    }
+}
+
+test "a revoke reply that changed no session cannot claim a successful removal" {
+    provide { raktar_ui_access.Crypto } {
+        let scene = test_scene(1720.0, 1240.0)
+        defer scene.close()
+        let app = fixture()
+        revoke_page(mut scene, mut app)
+        let action = raktar_ui_access.Action.RevokeSession("session-2")
+        let key = pending_revoke(mut scene, mut app, action)
+        assert complete(mut app, key, visible_answer(.Revoked(false), false))
+        paint(mut scene, mut app)
+        assert access_enabled(app, action) && !has_label(scene, notices_root(), "Session revoked.")
+        check_access_notice(scene, app, "The server did not revoke access. Check the list before you try again.")
+    }
+}
+
+// Keep the stream update and lose only the reply to the window.
+priv fn lose_revoke_reply(mut desk: LiveDesk, key: raktar_shell.EventKey)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    let limit = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    let accepted = false
+    while std.sys.Clock.now() < limit {
+        let batch = action_pulse(mut desk)
+        for item in batch.results {
+            assert item.key == key && item.result is .Done && !accepted
+            accepted = true
+        }
+        batch.results = []
+        deliver_action(mut desk, move batch)
+        let stream = desk.app.access_data.stream
+        if accepted && stream.loaded && stream.invitations.is_empty() { return }
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    fail .Timeout
+}
+
+priv fn live_revoke(mut desk: LiveDesk) needs { ActionHost } fails { raktar_client.Failure } {
+    let .Some(call) = raktar_client.invitation_call("guest", ["state-read"]) else { fail .InvalidRequest }
+    let .Invitation(invite) = live_call(mut desk, call)? else { fail .InvalidReply }
+    let scene = test_scene(1720.0, 1240.0)
+    defer scene.close()
+    dispatch(mut desk.app, .OpenSettings { page: .Access })
+    reconcile(mut desk.app)
+    paint(mut scene, mut desk.app)
+    assert wait_live(mut desk, |a| a.access_data.stream.loaded && a.access_data.stream.invitations.len() == 1)
+    paint(mut scene, mut desk.app)
+    press_access(mut scene, mut desk.app, .Lists)
+    let action = raktar_ui_access.Action.RevokeInvite(invite.invitation_id.clone())
+    press_access(mut scene, mut desk.app, action)
+    assert desk.app.outgoing.len() == 1
+    let key = desk.app.outgoing[0].key
+    lose_revoke_reply(mut desk, key)?
+    paint(mut scene, mut desk.app)
+    assert desk.app.access.id(access_root(), action) == ui.Id.none() && desk.app.pending.len() == 1
+    leave_removal_settings(mut scene, mut desk.app)
+    assert complete(mut desk.app, key, refusal(.Timeout, true))
+    paint(mut scene, mut desk.app)
+    check_access_notice(scene, desk.app, MISSING_ACCESS_REPLY)
+    assert !complete(mut desk.app, key, .Done) && desk.app.outgoing.is_empty()
+    dispatch(mut desk.app, .OpenSettings { page: .Access })
+    reconcile(mut desk.app)
+    paint(mut scene, mut desk.app)
+    press_access(mut scene, mut desk.app, .Lists)
+    assert desk.app.access.id(access_root(), action) == ui.Id.none() && desk.app.access_data.stream.invitations.is_empty()
+    assert !has_label(scene, access_root(), MISSING_ACCESS_REPLY) && desk.app.settings.notices().len() == 1
+}
+
+@timeout(secs: 120)
+test "a lost reply after a real invitation removal warns on Home without restoring the row" {
+    provide { ActionFixture } {
+        let home = std.test.TempDir.with_prefix("revoke-reply")?
+        defer home.close_quiet()
+        let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+        defer finish_test_log(move log)
+        let server = action_server(home.path())?
+        defer server.dispose()?
+        let session = launch_action(mut server, mut log.writer)?
+        let desk = connect_live(home.path(), session, "revoke")
+        defer release_live(move desk)
+        live_revoke(mut desk)?
+        assert server.shutdown(mut log.writer)? is .Stopped
+    }
+}

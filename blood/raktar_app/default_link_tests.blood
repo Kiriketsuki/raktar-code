@@ -1,0 +1,92 @@
+namespace raktar_app
+
+priv const LOCAL_LINK: str = "http://192.168.1.9:4300"
+priv const TAIL_LINK: str = "http://100.101.102.103:4300"
+
+priv fn address_page(mut scene: ui.Scene<Message>, mut app: Desktop, store: raktar_device.DeviceStore)
+    needs { raktar_ui_access.Crypto, std.sys.Fs } {
+    app.now = INVITE_NOW
+    app.page.catalogs[0].environment.scopes = .Some(["state-read", "sessions-read", "sessions-manage"])
+    app.access_data.stream = .{ loaded: true, environment_id: "local" }
+    app.access_data.exposure.preferred = read_device(store).preferred
+    apply_server(mut app, ServerFrame { network: true, running: .Some(.Network), addresses: .Some([
+        .{ address: LOCAL_LINK, kind: .LocalNetwork }, .{ address: TAIL_LINK, kind: .Tailnet },
+    ]) })
+    open_access_page(mut scene, mut app, .Access)
+    assert has_label(scene, access_root(), LOCAL_LINK)
+    press_access(mut scene, mut app, .Addresses)
+    press_access(mut scene, mut app, .Default(TAIL_LINK))
+    assert app.outgoing.len() == 1 && app.outgoing[0].intent is .Persist(.DefaultLinkAddress(.Tailnet))
+    assert app.access_data.exposure.preferred == .Some(.LocalNetwork)
+}
+
+priv fn next_invitation(mut scene: ui.Scene<Message>, mut app: Desktop, address: str)
+    needs { raktar_ui_access.Crypto } {
+    press_access(mut scene, mut app, .Create)
+    assert has_label(scene, access_root(), raktar_view.PLAIN_WARNING) == (address == LOCAL_LINK)
+    press_access(mut scene, mut app, .Submit)
+    let pulse = work_pulse(mut app)
+    app.outgoing = []
+    assert pulse.jobs.len() == 1 && pulse.jobs[0].intent is .Access { action: .CreateInvitation { .. }, .. }
+    assert complete(mut app, pulse.jobs[0].key, .Invitation(.{ invitation_id: "new",
+        invitation_code: "ABCD2345EFGH", expires_at: INVITE_SECONDS + 300 }))
+    paint(mut scene, mut app)
+    let link = "$address/join#code=ABCD2345EFGH"
+    assert has_label(scene, access_root(), link)
+    press_access(mut scene, mut app, .CopyLink("new"))
+    assert app.clipboard.any({ job => job is .Write { target: .InvitationLink("new"), text, .. } && text == link })
+}
+
+priv fn save_link_choice(leave: bool, refuse: bool) needs { ActionHost, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed, raktar_device.DeviceError } {
+    let home = std.test.TempDir.with_prefix("link-choice")?
+    defer home.close_quiet()
+    let path = home.join("state")?
+    let parked = home.join("saved")?
+    let store = raktar_device.DeviceStore { directory: path.clone() }
+    store.save_default_link(.{ address: .Some(.LocalNetwork) })?
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, secure: true }
+    defer close_pool(move pool)
+    let app = fixture()
+    let scene = test_scene(1680.0, 1240.0)
+    defer scene.close()
+    address_page(mut scene, mut app, store)
+    let pulse = work_pulse(mut app)
+    app.outgoing = []
+    if refuse {
+        std.sys.Fs.rename(path, parked)?
+        std.sys.write_text(path, "occupied")?
+    }
+    let batch = Batch {}
+    process_pulse(mut pool, pulse, mut batch)
+    if refuse {
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.rename(parked, path)?
+    }
+    assert batch.results.len() == 1 && (batch.results[0].result is .Done) == !refuse
+    assert (store.load_default_link()?.address == .Some(.Tailnet)) == !refuse
+    if leave { leave_removal_settings(mut scene, mut app) }
+    let generation = app.connection
+    apply_batch(mut app, move batch, generation)
+    paint(mut scene, mut app)
+    assert !complete(mut app, pulse.jobs[0].key, .Done)
+    if refuse { check_access_notice(scene, app, "This device could not save the change.") }
+    else { assert app.settings.notices().is_empty() }
+    if leave { open_access_page(mut scene, mut app, .Access) }
+    next_invitation(mut scene, mut app, if refuse { LOCAL_LINK } else { TAIL_LINK })
+    let restarted = fixture()
+    restore(mut restarted, read_device(store))
+    assert app.access_data.exposure.preferred == restarted.access_data.exposure.preferred
+}
+
+test "the next invitation uses the saved address class without a restart" {
+    provide { ActionFixture } { save_link_choice(false, false)? }
+}
+
+test "the next visit uses the default saved after Access closed" {
+    provide { ActionFixture } { save_link_choice(true, false)? }
+}
+
+test "a refused default address write leaves the earlier link and warns after Access closes" {
+    provide { ActionFixture } { save_link_choice(true, true)? }
+}

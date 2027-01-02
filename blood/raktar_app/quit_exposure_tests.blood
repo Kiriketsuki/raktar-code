@@ -51,3 +51,60 @@ test "Quit saves a submitted return to Loopback before the shell reads its reque
 test "Quit reports a refused exposure change and still saves the last placement" {
     provide { ActionFixture } { quit_with_exposure(true, true)? }
 }
+
+// Return the terminal batch to its slot so Quit and the normal window loop can race the same reply.
+priv fn hold_relaunch(mut bridge: Bridge, mut app: Desktop) -> bool needs { std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while std.sys.Clock.now() < deadline {
+        if app.closing || !submit_work(mut bridge, mut app) { return false }
+        let wanted = bridge.waiting
+        let delivered = bridge.inbox.drain(|key| wanted == .Some(key), MAILBOX)
+        for batch in move delivered {
+            if batch.value.server is .Some(frame) && frame.event is .Relaunch {
+                let .Ok(reply) = try bridge.inbox.reserve(batch.key) else { return false }
+                return reply.post(move batch.value)
+            }
+            bridge.waiting = .None
+            apply_batch(mut app, move batch.value, batch.key.generation)
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    false
+}
+
+priv fn queued_relaunch(quit: bool) needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, std.Malformed, raktar_device.DeviceError, raktar_shell.ShellError } {
+    let home = std.test.TempDir.with_prefix("queued-relaunch")?
+    defer home.close_quiet()
+    let store = raktar_device.DeviceStore { directory: home.path().clone() }
+    store.save_exposure(.Network)?
+    let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+    defer finish_test_log(move log)
+    let worker = raktar_shell.selection_test_worker(home.path(), mut log.writer, false, false)?
+    let hosted = Hosted { worker: move worker, log: log.writer.share(),
+        control: .{ network: true, ready: true, serial: 1 } }
+    let bridge = start_bridge(store, true, home.path(), .Some(move hosted))?
+    let app = fixture()
+    let scene = test_scene(1440.0, 950.0)
+    defer scene.close()
+    confirm_loopback(mut scene, mut app)
+    let held = hold_relaunch(mut bridge, mut app)
+    assert held && bridge.waiting.is_some() && !app.closing && !app.restart
+    if quit { assert window_result(mut app, .Ok(.CloseRequested)) }
+    else { receive_work(mut bridge, mut app) }
+    assert app.closing && app.restart == !quit
+    let last = raktar_device.WindowPlacement { x: 22, y: 31, width: 1180, height: 840, maximized: false }
+    app.placement = .Some(last)
+    assert flush_device(move bridge, mut app)
+    assert store.load_exposure()? is .Loopback && store.load_placement() == .Saved(last)
+    assert std.sys.Fs.read_text(home.join("stopped.txt")?)?.trim() == "stopped"
+    assert app.restart == !quit && restart_arguments(app.restart).is_some() == !quit
+}
+
+test "Quit overrides the queued relaunch after the server has stopped and keeps Loopback and placement" {
+    provide { ActionFixture } { queued_relaunch(true)? }
+}
+
+test "a normal queued relaunch keeps Loopback and the last placement through shutdown" {
+    provide { ActionFixture } { queued_relaunch(false)? }
+}

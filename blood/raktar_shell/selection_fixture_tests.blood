@@ -19,6 +19,11 @@ priv fn ready_selection(mut server: LocalServer, mut writer: LogSink) needs { Sh
 
 pub fn delayed_test_worker(home: str, mut writer: LogSink, refuse: bool) -> ServerWorker
     needs { ShellHost } fails { ShellError } {
+    selection_test_worker(home, mut writer, refuse, true)?
+}
+
+pub fn selection_test_worker(home: str, mut writer: LogSink, refuse: bool, delay: bool) -> ServerWorker
+    needs { ShellHost } fails { ShellError } {
     let config = reporting_peer(home)
     if !refuse { config.policy = .Slice2 }
     let inbox = new_inbox<Result<ServerUpdate, ShellError>>(REQUEST_LIMIT)?
@@ -34,7 +39,10 @@ pub fn delayed_test_worker(home: str, mut writer: LogSink, refuse: bool) -> Serv
     let requests = input.sink()
     errdefer requests.release()
     let queue = WorkQueue { server: move server, writer: writer.share(), input: move input }
-    match std.sys.Thread.spawn(move queue, std.sys.Thread.Options {}, delayed_selection_worker) {
+    let started = if delay {
+        std.sys.Thread.spawn(move queue, std.sys.Thread.Options {}, delayed_selection_worker)
+    } else { std.sys.Thread.spawn(move queue, std.sys.Thread.Options {}, run_worker) }
+    match move started {
         .Ok(thread) => ServerWorker { requests: move requests, inbox: move inbox, thread: move thread },
         .Err(std.sys.Thread.SpawnError { arg, .. }) => {
             if !release_queue(move arg, .None) { fail .Transport }

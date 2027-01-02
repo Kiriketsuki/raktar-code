@@ -1,0 +1,76 @@
+namespace raktar_provider
+
+@derive(Copy, Eq)
+priv enum DuringGrace { Silence, Exit, Start, Stop }
+
+priv fn cancel_script(action: DuringGrace) -> str {
+    let after = if action == .Exit { r#"[{"delayMs":1200,"exit":7}]"# } else { "[]" }
+    let text = std.json.encode(CANCEL_ANSWER)
+    "{\"turns\":[{\"messages\":[{\"text\":$text}],\"stopReason\":\"cancelled\",\"after\":$after}]}"
+}
+
+priv fn wait_for_answer(mut agent: Agent, mut ports: TestPorts)
+    needs { ProviderHost, std.r#test.Asserts } fails { ProviderError, std.sys.IoError }
+{
+    drive(mut agent, mut ports, { worker =>
+        !worker.busy() || worker.items.any({ item => item.body.text == .Some(CANCEL_ANSWER) })
+    })?
+    check_cancel_wait(agent.worker, CANCEL_ANSWER)
+}
+
+priv fn live_cancel(action: DuringGrace)
+    needs { ProviderHost, std.r#test.Asserts }
+    fails { NotFound, ProviderError, std.sys.IoError, Malformed, raktar_messages.CodecError }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let trace = dir.join("trace")?
+    let provider = scripted_peer(cancel_script(action), dir.path(), trace)?
+    let ports = TestPorts {}
+    let agent = Agent.new("w", "thread", .None)
+    defer agent.dispose(mut ports)?
+    agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+    drive(mut agent, mut ports, { worker => worker.phase == .Grace || !worker.busy() })?
+    assert agent.worker.initialized is .Some(reply) && reply.protocol_version == "1"
+    check_cancel_wait(agent.worker, CANCEL_PREFIX)
+    assert !std.sys.Fs.read_text(trace)?.contains("session/cancel")
+    if action == .Start {
+        let next = turn_input(dir.path(), 2)
+        assert (try agent.start(provider, "thread", next, mut ports)) is .Err(.Busy)
+        check_refused_start(agent.worker)
+    }
+    if action == .Stop { agent.worker.stop(Time.now())? }
+    if action is .Silence | .Start { wait_for_answer(mut agent, mut ports)? }
+    finish_turn(mut agent, mut ports)?
+    agent.poll(READ_NS, mut ports)?
+    match action {
+        .Silence | .Start => check_cancel_end(agent.worker, .Cancelled)?,
+        .Stop => check_cancel_end(agent.worker, .Interrupted)?,
+        .Exit => {
+            check_cancel_end(agent.worker, .Failed)?
+            check_cancel_exit(agent.worker)
+            assert agent.pid().is_none()
+        },
+    }
+    if action is .Silence | .Stop { assert agent.worker.items.len() == 1 }
+    agent.close(mut ports)?
+    let wire = std.sys.Fs.read_text(trace)?
+    assert count_lines(wire, "session/prompt") == 1
+    if action != .Stop { assert !wire.contains("session/cancel") }
+}
+
+test "provider spec05_a8_e8 spec05_a43_b137 a live peer leaves the full answer visible while the turn waits" {
+    provide { ProviderHost } { live_cancel(.Silence)? }
+}
+
+test "provider spec05_a8_e8_e4 a live peer exits after its cancelled reply and the turn fails once" {
+    provide { ProviderHost } { live_cancel(.Exit)? }
+}
+
+test "provider spec05_a8_e8_e9 a live worker refuses another start and finishes the cancelled turn" {
+    provide { ProviderHost } { live_cancel(.Start)? }
+}
+
+test "provider spec05_a8_b28 Stop interrupts the live turn after the peer has replied" {
+    provide { ProviderHost } { live_cancel(.Stop)? }
+}

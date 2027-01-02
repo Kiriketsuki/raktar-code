@@ -1,0 +1,43 @@
+namespace raktar_shell
+
+// Block before the first receive so a queued Select always encounters a closed request channel.
+priv fn delayed_selection_worker(move queue: WorkQueue) -> bool needs { ShellHost } {
+    let deadline = raktar_host.Deadline.after(PEER_WAIT)
+    while !queue.input.is_closed() && !deadline.is_expired() { raktar_host.sleep_ns(QUIT_POLL_NS) }
+    let closed = queue.input.is_closed()
+    run_worker(move queue) && closed
+}
+
+priv fn ready_selection(mut server: LocalServer, mut writer: LogSink) needs { ShellHost } fails { ShellError } {
+    // This reporting peer only exchanges control lines. It opens no listener.
+    assert server.start(network())? is .Launched
+    assert next_event(mut server, mut writer)? is .Migration
+    assert next_event(mut server, mut writer)? is .Migration
+    assert next_event(mut server, mut writer)? is .Ready(1)
+}
+
+pub fn delayed_test_worker(home: str, mut writer: LogSink, refuse: bool) -> ServerWorker
+    needs { ShellHost } fails { ShellError } {
+    let config = reporting_peer(home)
+    if !refuse { config.policy = .Slice2 }
+    let inbox = new_inbox<Result<ServerUpdate, ShellError>>(REQUEST_LIMIT)?
+    errdefer inbox.close()
+    let server = local_server(config)?
+    if (try ready_selection(mut server, mut writer)) is .Err(reason) {
+        server.dispose()?
+        fail reason
+    }
+    assert server.binding.saved == .Network
+    assert (server.binding.running == .Network) == !refuse
+    let input = std.sync.Channel.new<Work>(REQUEST_LIMIT.to_u64() + 1)
+    let requests = input.sink()
+    errdefer requests.release()
+    let queue = WorkQueue { server: move server, writer: writer.share(), input: move input }
+    match std.sys.Thread.spawn(move queue, std.sys.Thread.Options {}, delayed_selection_worker) {
+        .Ok(thread) => ServerWorker { requests: move requests, inbox: move inbox, thread: move thread },
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            if !release_queue(move arg, .None) { fail .Transport }
+            fail .Launch
+        },
+    }
+}

@@ -11,8 +11,9 @@ priv fn worker_begin_close(mut worker: Worker, live: bool, now: Time, reason: Cl
     let send = live && worker.connected
     let close = send && worker.opened && worker.caps.session.close && !worker_outbound_writing(worker)
     let unsent = worker_keep_answers(mut worker)
-    // A sent prompt can already have a permission on the pipe, even before the first card.
-    let reading = worker.phase == .Prompt && !unsent && !worker_has_outbound(worker)
+    // A permission can follow the prompt result on the very same host read.
+    let reading = (worker.opened && worker.phase is .Idle | .Grace) ||
+        (worker.phase == .Prompt && !unsent && !worker_has_outbound(worker))
     worker_cancel_requests(mut worker, .Closed, send, now)?
     if worker.busy() && reason is .Settings {
         worker_close_tools(mut worker, .Interrupted, now)
@@ -51,24 +52,28 @@ priv fn agent_begin_close(mut agent: Agent, reason: CloseReason = .Orderly) need
     worker_begin_close(mut agent.worker, live, Time.now(), reason)?
 }
 
-priv fn agent_close_step<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports: P)
-    needs { ProviderHost } fails { ProviderError, std.sys.IoError }
+priv fn agent_close_step<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports: P) -> CloseStep
+    needs { ProviderHost } fails { ProviderError }
 {
-    let before = agent.received
-    let ns = if worker_has_outbound(agent.worker) { 0u64 } else { wait_ns }
-    // Read ready requests before sending close. A busy peer gets only one slice per poll.
-    let read_limit = raktar_host.Deadline.after(CLOSE_POLL_NS)
-    agent_read_batch(mut agent, ns, mut ports, .Some(read_limit))?
+    let ns = if worker_has_outbound(agent.worker) && !agent.closing.partial { 0u64 } else { wait_ns }
+    let input = agent_close_input(mut agent, ns, mut ports)?
     let now = Time.now()
     worker_tick(mut agent.worker, now, mut ports)?
-    if !agent.worker.connected { return }
-    if agent.received != before && agent.worker.waiting.is_none() {
+    if !agent.worker.connected { return .Stopped }
+    if input == .Progress && agent.worker.waiting.is_none() {
         agent.worker.close_idle_until = now.ms.saturating_add(CLOSE_IDLE_MS)
     }
-    agent_flush(mut agent)
-    if agent.worker.waiting.is_none() && !worker_has_outbound(agent.worker) && now.ms >= agent.worker.close_idle_until {
-        worker_disconnect(mut agent.worker)
+    agent_flush(mut agent, input == .Idle)
+    if agent.write_failed {
+        worker_lost(mut agent.worker, .Disconnect, now, mut ports)?
+        return .Stopped
     }
+    if input == .Idle && agent.worker.waiting.is_none() && !worker_has_outbound(agent.worker) &&
+        now.ms >= agent.worker.close_idle_until {
+        worker_disconnect(mut agent.worker)
+        return .Stopped
+    }
+    input
 }
 
 pub fn Agent.close<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
@@ -83,7 +88,8 @@ priv fn Agent.finish_close<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, 
     if agent.worker.phase == .Closed { return }
     agent_begin_close(mut agent, reason)?
     while agent.worker.connected {
-        agent_close_step(mut agent, IO_QUANTUM_NS, mut ports)?
+        let step = agent_close_step(mut agent, IO_QUANTUM_NS, mut ports)?
+        if step == .Idle && worker_has_outbound(agent.worker) { raktar_host.sleep_ns(CLOSE_POLL_NS) }
     }
     worker_closed(mut agent.worker, Time.now(), mut ports)
     agent_reap(mut agent)?

@@ -87,12 +87,19 @@ priv fn Worker.frame<P: ?Discard + Ports>(mut worker: Worker, move frame: raktar
     }
 }
 
+priv fn worker_feed<P: ?Discard + Ports>(mut worker: Worker, mut decoder: raktar_provider_acp.FrameDecoder,
+    bytes: [u8], now: Time, mut ports: P)
+    needs { std.sys.Fs, raktar_paths.NativePaths } fails { ProviderError }
+{
+    let frames = if worker.lease is .Some(lease) { decoder.feed_with_credential(bytes, lease.secret) }
+        else { decoder.feed(bytes) }
+    for frame in move frames { worker.frame(move frame, now, mut ports)? }
+}
+
 priv fn worker_line<P: ?Discard + Ports>(mut worker: Worker, move text: str, now: Time, mut ports: P)
     needs { std.sys.Fs, raktar_paths.NativePaths } fails { ProviderError }
 {
     let decoder = raktar_provider_acp.FrameDecoder.new()
     text.push("\n")
-    let frames = if worker.lease is .Some(lease) { decoder.feed_with_credential(text, lease.secret) }
-        else { decoder.feed(text) }
-    for frame in frames { worker.frame(frame.clone(), now, mut ports)? }
+    worker_feed(mut worker, mut decoder, text, now, mut ports)?
 }

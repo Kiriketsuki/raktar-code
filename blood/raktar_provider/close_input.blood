@@ -1,0 +1,58 @@
+namespace raktar_provider
+
+@derive(Copy, Eq)
+priv enum CloseStep { Idle, Partial, Progress, Stopped }
+
+// The host hands over its unread line buffer on the first chunk read.
+// Keep the decoder across polls so a partial line stays subject to the ACP byte limit.
+priv struct CloseInput {
+    decoder: raktar_provider_acp.FrameDecoder = raktar_provider_acp.FrameDecoder.new(),
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+    first: u64 = 0,
+    partial: bool = false,
+}
+
+priv fn close_fragment<P: ?Discard + Ports>(mut input: CloseInput, mut worker: Worker, mut ports: P) -> bool
+    needs { ProviderHost } fails { ProviderError }
+{
+    let size = input.bytes.len()
+    let end = std.bytes.find_byte(input.bytes.view_of(), input.first, size, '\n')
+    input.partial = end == size
+    let stop = if input.partial { size } else { end + 1 }
+    worker_feed(mut worker, mut input.decoder, input.bytes.view_range(input.first, stop), Time.now(), mut ports)?
+    input.first = stop
+    !input.partial
+}
+
+priv fn close_read(mut agent: Agent, ns: u64) -> Option<u64> needs { ProviderHost } fails { std.sys.IoError } {
+    agent.closing.first = 0
+    agent.closing.bytes.clear()
+    let _ = agent.children[0].drain_stderr()?
+    agent.children[0].read_chunk_within(.Stdout, mut agent.closing.bytes, ns)?
+}
+
+priv fn agent_close_input<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports: P) -> CloseStep
+    needs { ProviderHost } fails { ProviderError }
+{
+    let limit = raktar_host.Deadline.after(CLOSE_POLL_NS)
+    for i in 0..READ_BATCH_LIMIT {
+        if agent.closing.first == agent.closing.bytes.len() {
+            let ns = if i == 0 { wait_ns } else { 0u64 }
+            let result = try close_read(mut agent, ns)
+            if result is .Err(_) | .Ok(.Some(0)) {
+                worker_lost(mut agent.worker, .Disconnect, Time.now(), mut ports)?
+                return .Stopped
+            }
+            if result is .Ok(.None) {
+                if i > 0 { return .Progress }
+                if agent.closing.partial { return .Partial }
+                return .Idle
+            }
+        }
+        if close_fragment(mut agent.closing, mut agent.worker, mut ports)? { agent.received += 1 }
+        if !agent.worker.connected { return .Stopped }
+        if limit.is_expired() { break }
+    }
+    // A scheduling limit says nothing about whether the peer has finished writing.
+    .Progress
+}

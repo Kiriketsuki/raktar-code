@@ -11,6 +11,7 @@ pub linear struct Agent {
     priv children: Vec<raktar_host.Child>,
     priv received: u64 = 0,
     priv write_failed: bool = false,
+    priv closing: CloseInput = CloseInput {},
 }
 
 pub fn Agent.new(id: str, thread_id: str, move native_id: Option<str>) -> Agent {
@@ -66,6 +67,7 @@ priv fn agent_reap(mut agent: Agent) needs { ProviderHost } fails { std.sys.IoEr
         if (try child.dispose()) is .Err(error) { failure = .Some(error.clone()) }
     })
     agent.write_failed = false
+    agent.closing = CloseInput {}
     if failure is .Some(error) { fail error }
 }
 
@@ -90,12 +92,14 @@ priv fn send_bytes(mut child: raktar_host.Child, bytes: [u8], start: u64) -> u64
     child.write(bytes[start..bytes.len()])?
 }
 
-priv fn agent_flush(mut agent: Agent) needs { ProviderHost } {
+priv fn agent_flush(mut agent: Agent, allow_close: bool = true) needs { ProviderHost } {
     if agent.write_failed || agent.children.is_empty() { return }
     let flushed: u64 = 0
     while flushed < WRITE_BATCH_LIMIT && worker_has_outbound(agent.worker) {
         let head = agent.worker.outbound_head
         let sent = agent.worker.outbound[head].sent
+        // Finish any started frame. Keep an unsent close behind requests still on the pipe.
+        if !allow_close && agent.worker.outbound[head].call && sent == 0 { break }
         let total = agent.worker.outbound[head].line.len()
         let .Ok(written) = try send_bytes(mut agent.children[0], agent.worker.outbound[head].line, sent) else {
             agent.write_failed = true
@@ -162,13 +166,11 @@ priv fn agent_read<P: ?Discard + Ports>(mut agent: Agent, ns: u64, mut ports: P)
     }
 }
 
-priv fn agent_read_batch<P: ?Discard + Ports>(mut agent: Agent, first_ns: u64, mut ports: P,
-    limit: Option<raktar_host.Deadline>)
+priv fn agent_read_batch<P: ?Discard + Ports>(mut agent: Agent, first_ns: u64, mut ports: P)
     needs { ProviderHost } fails { ProviderError, std.sys.IoError }
 {
     let read: u64 = 0
     while read < READ_BATCH_LIMIT && agent.worker.connected {
-        if read > 0 && limit is .Some(end) && end.is_expired() { break }
         let was_busy = agent.worker.busy()
         let pending_before = agent.worker.pending.len()
         let ns = if read == 0 { first_ns } else { 0u64 }
@@ -186,7 +188,7 @@ pub fn Agent.poll<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports
     if agent.worker.connected {
         agent_flush(mut agent)
         let ns = if !worker_has_outbound(agent.worker) { std.num.min(wait_ns, IO_QUANTUM_NS) } else { 0u64 }
-        agent_read_batch(mut agent, ns, mut ports, .None)?
+        agent_read_batch(mut agent, ns, mut ports)?
         if agent.worker.connected && worker_has_outbound(agent.worker) { agent_flush(mut agent) }
     }
     worker_tick(mut agent.worker, Time.now(), mut ports)?

@@ -43,6 +43,7 @@ pub struct Worker {
     priv outbound: Vec<Outbound> = [],
     priv outbound_head: u64 = 0,
     priv deadline: Option<u64> = .None,
+    priv close_answer_until: u64 = 0,
     priv stop_at: Option<u64> = .None,
     priv connected: bool = false,
     priv opened: bool = false,
@@ -233,6 +234,8 @@ priv fn worker_compact_outbound(mut worker: Worker) {
 }
 
 priv fn worker_sent(mut worker: Worker, now: Time) {
+    // A reply to session/close confirms receipt of answers ahead of it on the pipe.
+    if worker.phase == .Closing { worker.close_answer_until = 0 }
     worker.deadline = match worker.phase {
         .Initialize | .New | .Load | .Resume => .Some(now.ms.saturating_add(STARTUP_MS)),
         .Closing => .Some(now.ms.saturating_add(CLOSE_MS)),

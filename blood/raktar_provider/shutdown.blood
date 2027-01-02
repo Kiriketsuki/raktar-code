@@ -21,8 +21,7 @@ priv fn Agent.shutdown_step<P: ?Discard + Ports>(mut agent: Agent, mut ports: P,
 {
     if agent.worker.phase == .Closed { return true }
     if agent.worker.connected && limit.force.remaining_ns() > GRACE_RESERVE_NS {
-        agent_flush(mut agent)
-        let _ = agent_read(mut agent, 0, mut ports)?
+        agent_close_step(mut agent, 0, mut ports)?
         if agent.worker.connected { return false }
     }
     worker_closed(mut agent.worker, Time.now(), mut ports)

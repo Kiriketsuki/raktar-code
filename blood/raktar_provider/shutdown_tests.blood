@@ -22,7 +22,7 @@ priv fn check_close_log(wire: str, expected: u64) needs { std.r#test.Asserts }
     std.r#test.assert_msg(replies == expected, "The peer received $replies of $expected cancelled replies.")
 }
 
-priv fn check_pending_close(advertised: bool) needs { ProviderHost, std.r#test.Asserts }
+priv fn check_pending_close(advertised: bool, queued: bool) needs { ProviderHost, std.r#test.Asserts }
     fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
 {
     let dir = peer_dir()?
@@ -43,13 +43,20 @@ priv fn check_pending_close(advertised: bool) needs { ProviderHost, std.r#test.A
     agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
     drive(mut agent, mut ports, { worker => worker.pending.len() == 2 })?
     assert agent.worker.busy() && agent.worker.caps.session.close == advertised
+    if queued {
+        // No option matches, so the first answer is already queued when close starts.
+        let id = agent.worker.pending[0].record.request_id.clone()
+        agent.worker.answer(raktar_messages.AnswerRequest { request_id: id, decision: .Decline }, Time.now())?
+        assert agent.worker.pending.len() == 1 && worker_outbound_writing(agent.worker)
+    }
     agent.close(mut ports)?
     assert agent.pid().is_none() && agent.worker.record.status == .Stopped
     assert agent.worker.pending.is_empty() && agent.worker.outcome() == .Some(.Interrupted)
     let wire = std.sys.Fs.read_text(log)?
     check_close_log(wire, 2)?
-    assert count_lines(wire, "session/close") == (if advertised { 1 } else { 0 })
-    if advertised { assert count_lines(wire.split("session/close")[0], "cancelled") == 2 }
+    let eligible = advertised && !queued
+    assert count_lines(wire, "session/close") == (if eligible { 1 } else { 0 })
+    if eligible { assert count_lines(wire.split("session/close")[0], "cancelled") == 2 }
 }
 
 test "an orderly close waits ten seconds only on an eligible live connection" {
@@ -60,8 +67,13 @@ test "an orderly close waits ten seconds only on an eligible live connection" {
         worker.connected = true
         worker.opened = missing != "setup"
         worker.caps.session.close = missing != "unavailable"
-        if missing == "answer" { worker.outbound.push(Outbound { line: "reply", answer: true }) }
+        if missing == "answer" { worker.outbound.push(Outbound { line: "reply", answer: true, sent: 2 }) }
         worker_begin_close(mut worker, missing != "closed", at(0))?
+        if missing == "answer" {
+            assert worker.waiting.is_none() && worker.outbound.len() == 1
+            assert worker.outbound[0].answer && worker.outbound[0].sent == 2
+            worker_tick(mut worker, at(10000), mut ports)?
+        }
         if missing != "none" {
             assert !worker.connected && worker.outbound.is_empty()
             continue
@@ -73,7 +85,9 @@ test "an orderly close waits ten seconds only on an eligible live connection" {
         assert !worker.connected
     }
     provide { ProviderHost } {
-        for advertised in [true, false] { check_pending_close(advertised)? }
+        check_pending_close(true, false)?
+        check_pending_close(false, false)?
+        check_pending_close(true, true)?
     }
 }
 

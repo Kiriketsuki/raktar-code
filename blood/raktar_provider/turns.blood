@@ -63,9 +63,7 @@ priv fn worker_prompt_result(mut worker: Worker, reason: raktar_provider_acp.Sto
     }
 }
 
-priv fn worker_stop_setup(mut worker: Worker) {
-    worker.last_setup = .None
-    if !(worker.phase is .SetModel | .SetMode) { return }
+priv fn worker_keep_answers(mut worker: Worker) -> bool {
     let queued = std.mem.take(mut worker.outbound)
     let head = worker.outbound_head
     worker.outbound_head = 0
@@ -75,15 +73,21 @@ priv fn worker_stop_setup(mut worker: Worker) {
         let current = index
         index += 1
         if current < head { continue }
-        if frame.call && frame.sent == 0 {
-            unsent = true
+        if !frame.answer && frame.sent == 0 {
+            if frame.call { unsent = true }
             continue
         }
         // A partial line must finish on the pipe without arming a timer for a later call.
         frame.call = false
         worker.outbound.push(move frame)
     }
-    if !unsent { session_forget_selection(mut worker.session, worker.phase == .SetModel) }
+    unsent
+}
+
+priv fn worker_stop_setup(mut worker: Worker) {
+    worker.last_setup = .None
+    if !(worker.phase is .SetModel | .SetMode) { return }
+    if !worker_keep_answers(mut worker) { session_forget_selection(mut worker.session, worker.phase == .SetModel) }
 }
 
 pub fn Worker.stop(mut worker: Worker, now: Time) fails { ProviderError } {

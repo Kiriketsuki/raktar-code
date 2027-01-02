@@ -166,6 +166,9 @@ test "a settings edit interrupts live tools and cancels cards while a label edit
         assert agent.pid().is_none() && agent.worker.pending.is_empty()
         assert agent.worker.outcome() == .Some(.Failed)
         assert agent.worker.items.any({ i => i.item_type == .Request && i.status == .Cancelled })
-        check_close_log(std.sys.Fs.read_text(log)?, 1)?
+        let wire = std.sys.Fs.read_text(log)?
+        check_close_log(wire, 1)?
+        assert count_lines(wire, "session/close") == 1
+        assert wire.split("session/close")[0].contains("cancelled")
     }
 }

@@ -106,6 +106,10 @@ priv fn agent_flush(mut agent: Agent) needs { ProviderHost } {
             break
         }
         let call = agent.worker.outbound[head].call
+        // Without a later call, the peer needs time to read the last answer before process termination.
+        if agent.worker.phase == .Closing && agent.worker.outbound[head].answer {
+            agent.worker.close_answer_until = Time.now().ms.saturating_add(ANSWER_DRAIN_MS)
+        }
         agent.worker.outbound_head += 1
         flushed += 1
         if call { worker_sent(mut agent.worker, Time.now()) }

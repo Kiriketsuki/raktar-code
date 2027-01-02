@@ -2,6 +2,18 @@ namespace raktar_provider
 
 priv const LATE_MARK: str = "late-ready"
 
+priv fn expect_peer_marker(mut agent: Agent, expected: str) needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, ProviderError }
+{
+    let marker = std.bytes.Bytes.new()
+    let limit = raktar_host.Deadline.after(EXCHANGE_NS)
+    while marker.len() < expected.len() {
+        let n = agent.children[0].read_chunk_within(.Stderr, mut marker, limit.remaining_ns())?
+        if n is .None | .Some(0) { fail ProviderError.Timeout }
+    }
+    assert std.text.from_utf8_slice(marker.view_of())? == expected
+}
+
 priv fn handoff_peer(folder: str, log: str) -> Provider needs { ProviderHost } fails { std.sys.IoError, NotFound } {
     let notices = READ_BATCH_LIMIT + 1
     let script = """
@@ -26,13 +38,7 @@ priv fn queue_next_turn(mut agent: Agent, provider: Provider, folder: str, phase
     agent.worker.answer(raktar_messages.AnswerRequest { request_id: id, decision: .Approve }, Time.now())?
     send_setup(mut agent)?
     // Wait on the other pipe until the peer has sent both the result and the late permission.
-    let marker = std.bytes.Bytes.new()
-    let limit = raktar_host.Deadline.after(EXCHANGE_NS)
-    while marker.len() < LATE_MARK.len() {
-        let n = agent.children[0].read_chunk_within(.Stderr, mut marker, limit.remaining_ns())?
-        if n is .None | .Some(0) { fail ProviderError.Timeout }
-    }
-    assert std.text.from_utf8_slice(marker.view_of())? == LATE_MARK
+    expect_peer_marker(mut agent, LATE_MARK)?
     finish_turn(mut agent, mut ports)?
     assert agent.worker.outcome() == .Some(.Completed) && agent.worker.request_count == 1
     let next = turn_input(folder, 2)

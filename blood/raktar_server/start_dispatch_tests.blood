@@ -1,0 +1,224 @@
+namespace raktar_server
+
+// This prompt exceeds one pipe write on the CI hosts and stays below the message limit.
+priv const DISPATCH_PADDING: u64 = 96 * 1024
+
+@derive(Copy, Eq)
+priv enum DispatchPoint { Launch, Queued, Write, Setup, Running }
+
+priv fn dispatch_config(mut service: Service, owner: str, peer: str, name: str, script: str, enabled: bool = true) -> str
+    needs { Workers } fails { std.sys.IoError, raktar_wire.ErrorPayload }
+{
+    let path = std.path.join(service.launch.files.home, "$name.json")
+    let log = std.path.join(service.launch.files.home, "$name.log")
+    std.sys.write_text(path, script)?
+    let config = raktar_messages.ProviderConfigInput {
+        provider_id: LOCAL, enabled, executable: peer.clone(), arguments: ["--script", path, "--log", log.clone()],
+    }
+    let save = raktar_messages.Command { command_id: name.clone(), body: .SaveProviderConfig(move config) }
+    let _ = decide(mut service, .User(owner.clone(), move save, .None))?
+    log
+}
+
+priv fn dispatch_message(mut service: Service, owner: str, message: str, long: bool)
+    needs { Workers, std.sys.Env, std.r#test.Asserts } fails { raktar_wire.ErrorPayload }
+{
+    let pad = if long { std.text.repeat("x", DISPATCH_PADDING) } else { "" }
+    let send = raktar_messages.Command {
+        command_id: "send-$message", body: .SendMessage {
+            thread_id: "t0", message_id: message.clone(), text: "$message$pad", delivery: .Automatic,
+        },
+    }
+    let _ = decide(mut service, .User(owner.clone(), move send, .None))?
+    next_action(mut service)?
+    assert service.agents.len() == 1 && service.agents[0].worker.busy()
+}
+
+priv fn reach_dispatch(mut service: Service, owner: str, peer: str, point: DispatchPoint) -> str
+    needs { Workers, std.sys.Env, std.r#test.Asserts } fails { std.sys.IoError, raktar_wire.ErrorPayload }
+{
+    let script = match point {
+        .Running => r#"{"turns":[{"messages":[{"waitForCancel":true}]},{}]}"#,
+        .Setup => """
+            {"calls":{"session/new":{"result":{"sessionId":"s","configOptions":[
+              {"id":"model","category":"model","type":"select","currentValue":"large",
+               "options":[{"value":"small"},{"value":"large"}]}]}}}}
+            """,
+        _ => "{}",
+    }
+    let log = dispatch_config(mut service, owner, peer, "original", script)?
+    dispatch_message(mut service, owner, "first-dispatch", point == .Write)?
+    if point == .Launch { return log }
+    let phase = if point == .Setup { raktar_provider.Phase.SetModel } else { raktar_provider.Phase.Prompt }
+    let limit = raktar_host.Deadline.after(START_NS)
+    while service.agents[0].worker.phase != phase {
+        if limit.is_expired() { fail invalid() }
+        poll_workers(mut service)
+        assert service.agents.len() == 1 && service.agents[0].worker.busy()
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    assert service.agents[0].worker.turn.is_none()
+    // The service makes the first write. The test controls when the next command commits.
+    if point != .Queued { poll_workers(mut service) }
+    assert service.agents[0].worker.phase == phase
+    assert service.agents[0].worker.turn.is_some() == (point == .Running)
+    log
+}
+
+priv fn finish_dispatch(mut service: Service) needs { Workers, std.sys.Env, std.r#test.Asserts }
+    fails { raktar_wire.ErrorPayload }
+{
+    let limit = raktar_host.Deadline.after(START_NS)
+    loop {
+        work_tick(mut service)
+        assert !service.log.fatal
+        if service.agents.is_empty() || !service.agents[0].worker.busy() { return }
+        if limit.is_expired() { fail invalid() }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+}
+
+@derive(Copy)
+priv struct DispatchCalls {
+    first: u64 = 0,
+    later: u64 = 0,
+    cancels: u64 = 0,
+    loads: u64 = 0,
+    opens: u64 = 0,
+    choices: u64 = 0,
+}
+
+priv fn dispatch_calls(path: str) -> DispatchCalls needs { std.sys.Fs, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed }
+{
+    let calls = DispatchCalls {}
+    if !std.sys.Fs.exists(path)? { return calls }
+    let wire = std.sys.Fs.read_text(path)?
+    defer std.text.zeroize(mut wire)
+    for line in wire.lines() {
+        if line.contains("session/load") {
+            assert line.contains(r#""sessionId":"s""#)
+            calls.loads += 1
+        }
+        if line.contains("session/new") { calls.opens += 1 }
+        if line.contains("session/set_config_option") { calls.choices += 1 }
+        if line.contains("session/cancel") { calls.cancels += 1 }
+        if !line.contains("session/prompt") { continue }
+        if line.contains("first-dispatch") { calls.first += 1 }
+        else {
+            assert line.contains("after-stop")
+            calls.later += 1
+        }
+    }
+    calls
+}
+
+priv fn dispatch_claim(service: Service, attached: bool) -> str needs { std.r#test.Asserts } {
+    assert service.keys.reservations.len() == 1 && service.agents.len() == 1
+    let claim = service.keys.reservations[0]
+    assert claim.acquired && claim.attached == attached
+    assert claim.owner.thread_id == "t0" && claim.owner.provider_id == LOCAL
+    assert claim.owner.worker_id == service.agents[0].worker.record.id
+    claim.id.clone()
+}
+
+priv fn release_dispatch(mut service: Service, id: str)
+    needs { Workers, std.sys.Env, std.r#test.Asserts } fails { raktar_wire.ErrorPayload }
+{
+    if !service.agents.is_empty() { release_agent(mut service, 0)? }
+    assert service.keys.reservations.is_empty()
+    assert service.keys.store.state(id, reading(raktar_provider.Time.now())).is_none()
+}
+
+priv fn stopped_history(mut service: Service, running: bool, recovered: bool)
+    needs { Workers, std.r#test.Asserts } fails { raktar_wire.ErrorPayload, raktar_queries.QueryError }
+{
+    let view_ = projections(mut service)?
+    let thread = raktar_queries.read_thread_snapshot(view_, "t0")?
+    let page = raktar_queries.read_thread_history(view_, "t0", .None)?
+    assert thread.items == page.items && thread.requests.is_empty()
+    assert !page.items.any({ item => item.item_type == .Error })
+    assert thread.runs.len() == (if recovered { 2 } else { 1 }) && thread.attempts.len() == thread.runs.len()
+    for run in thread.runs {
+        let first = run.user_message_id == "first-dispatch"
+        assert run.status == (if first { raktar_messages.RunStatus.Interrupted } else { raktar_messages.RunStatus.Completed })
+        let .Some(i) = thread.attempts.find_index({ row => row.run_id == run.run_id }) else { fail invalid() }
+        let attempt = thread.attempts[i]
+        assert run.current_attempt == .Some(attempt.attempt_id.clone()) && attempt.completed_at.is_some()
+        assert attempt.status == (if first { raktar_messages.AttemptStatus.Interrupted } else { raktar_messages.AttemptStatus.Completed })
+        assert attempt.started_at.is_some() == (!first || running)
+        if first {
+            assert run.stopped_by.is_some() && run.completed_at.is_some()
+            assert !page.items.any({ item => item.run_id == .Some(run.run_id.clone()) && item.body.text == .Some("Hello") })
+        }
+    }
+}
+
+priv fn stop_dispatch(mut service: Service, owner: str, peer: str, point: DispatchPoint) -> DispatchCalls
+    needs { Workers, std.sys.Env, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed, raktar_wire.ErrorPayload, raktar_queries.QueryError }
+{
+    let log = reach_dispatch(mut service, owner, peer, point)?
+    let running = point == .Running
+    let claim = dispatch_claim(service, true)
+    let state = raktar_queries.read_thread_snapshot(projections(mut service)?, "t0")?
+    assert state.runs.len() == 1 && state.attempts.len() == 1
+    assert state.runs[0].status == (if running { raktar_messages.RunStatus.Running } else { raktar_messages.RunStatus.Starting })
+    assert state.attempts[0].started_at.is_some() == running
+    let stop = raktar_messages.Command { command_id: "stop", body: .StopThread { thread_id: "t0" } }
+    let _ = decide(mut service, .User(owner.clone(), stop.clone(), .None))?
+    if !running { stopped_history(mut service, false, false)? }
+    finish_dispatch(mut service)?
+    stopped_history(mut service, running, false)?
+    dispatch_message(mut service, owner, "after-stop", false)?
+    // A replay of the committed Stop must leave the new attempt alone.
+    let _ = decide(mut service, .User(owner.clone(), stop, .None))?
+    finish_dispatch(mut service)?
+    stopped_history(mut service, running, true)?
+    release_dispatch(mut service, claim)?
+    let calls = dispatch_calls(log)?
+    assert calls.later == 1 && calls.opens == 1
+    calls
+}
+
+@timeout(secs: 120)
+test "server spec04_b26 spec05_b127 a committed Stop cancels setup and each unfinished prompt before delivery" {
+    provide { ServerHost, AddressLookup.Empty } {
+        let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+        let queued: u64 = 0
+        let partial: u64 = 0
+        let setup: u64 = 0
+        let correct: u64 = 0
+        for point in [DispatchPoint.Queued, .Write, .Setup] {
+            let dir = std.test.TempDir.new()?
+            defer dir.close()?
+            let service = test_service(dir.path())?
+            defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+            let (owner, _) = seed_bench_store(mut service, dir.path(), 1, 0)?
+            let calls = stop_dispatch(mut service, owner, peer, point)?
+            if point == .Queued { queued = calls.first }
+            if point == .Write { partial = calls.first }
+            if point == .Setup { setup = calls.first }
+            let loads = if point == .Write { 1u64 } else { 0u64 }
+            let choices = if point == .Setup { 2u64 } else { 0u64 }
+            if calls.cancels == 0 && calls.loads == loads && calls.choices == choices { correct += 1 }
+        }
+        let detail = "After Interrupted the peers got $queued queued prompts, $partial after one write and $setup after setup."
+        std.r#test.assert_msg(queued + partial + setup == 0 && correct == 3,
+            "$detail Recovery used the expected calls in $correct/3 cases.")
+    }
+}
+
+@timeout(secs: 60)
+test "server spec04_b24 a running turn gets one cancel and the next message uses the same session" {
+    provide { ServerHost, AddressLookup.Empty } {
+        let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let service = test_service(dir.path())?
+        defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+        let (owner, _) = seed_bench_store(mut service, dir.path(), 1, 0)?
+        let calls = stop_dispatch(mut service, owner, peer, .Running)?
+        assert calls.first == 1 && calls.cancels == 1 && calls.loads == 0
+    }
+}

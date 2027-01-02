@@ -99,6 +99,7 @@ priv fn timed_cancel(mut ports: TestPorts) -> Worker
     worker_line(mut worker, session, at(20), mut ports)?
     assert worker.phase == .Prompt
     worker_clear_outbound(mut worker)
+    worker_sent(mut worker, at(20))
     session_update(mut worker, chunk, CHUNK_AT)?
     worker_line(mut worker, reply, at(REPLY_AT), mut ports)?
     check_cancel_wait(worker, CANCEL_PREFIX)

@@ -1,0 +1,125 @@
+namespace raktar_provider
+
+priv const SERVER_STOP_NS: u64 = 5_000_000_000
+
+priv struct SilentPeer {
+    pid: u64,
+    log: str,
+    session: str,
+}
+
+@derive(Copy, Eq, Show)
+priv enum CloseReceipt { NoWait, AllLive, Missing(u64), Exited(u64), Late, InvalidLog, IoFailure }
+
+priv fn start_silent_peer(folder: str, session: str, mut agent: Agent, mut ports: TestPorts) -> SilentPeer
+    needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, NotFound, ProviderError }
+{
+    let log = std.path.join(folder, session)
+    let provider = fixture_provider("silent-close")?
+    provider.config.arguments.push("--log")
+    provider.config.arguments.push(log.clone())
+    agent.start(provider, session, turn_input(folder, 1), mut ports)?
+    finish_turn(mut agent, mut ports)?
+    assert agent.worker.outcome() == .Some(.Completed) && agent.worker.opened && agent.worker.connected
+    assert agent.worker.caps.session.close && agent.worker.session.id == session
+    let pid = agent.pid() ?? fail NotFound {}
+    SilentPeer { pid, log, session: session.clone() }
+}
+
+priv fn close_count(peer: SilentPeer) -> u64 needs { std.sys.Fs }
+    fails { std.sys.IoError, Malformed, std.json.Bad, NotFound }
+{
+    let wire = std.sys.Fs.read_text(peer.log)?
+    // The peer can still be appending the last frame.
+    if !wire.ends_with("\n") { return 0 }
+    let count: u64 = 0
+    for line in wire.split("\n") {
+        if line.trim().is_empty() { continue }
+        let frame = std.json.Doc.parse(line)?
+        let root = frame.root()
+        if case_text(root, "method")? != "session/close" { continue }
+        let id = case_field(root, "id")?
+        if id.as_u64().is_none() && id.as_str().is_none() { fail NotFound {} }
+        if case_text(case_field(root, "params")?, "sessionId")? != peer.session { fail NotFound {} }
+        count += 1
+    }
+    count
+}
+
+priv fn live_receipts(peers: [SilentPeer], until: raktar_host.Deadline) -> CloseReceipt
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError, Malformed, std.json.Bad, NotFound }
+{
+    for peer in peers {
+        while close_count(peer)? == 0 {
+            if until.is_expired() { return .Missing(peer.pid) }
+            raktar_host.sleep_ns(std.num.min(READ_NS, until.remaining_ns()))
+        }
+    }
+    // Check every original process only after the last peer has logged its request.
+    for peer in peers {
+        if !raktar_host.owner_alive(peer.pid)? { return .Exited(peer.pid) }
+    }
+    if until.is_expired() { return .Late }
+    .AllLive
+}
+
+// Hold the provider at its first wait. Only the peers can make progress on the pipes.
+priv layer FirstCloseWait(move peers: Vec<SilentPeer>, until: raktar_host.Deadline,
+    move receipt: std.sync.Shared<std.sync.Mutex<CloseReceipt>>): std.sys.Clock
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process }
+{
+    fn sleep(duration: std.time.Duration) {
+        if receipt.with_mutex({ mut state => state == .NoWait }) {
+            let result = live_receipts(peers, until) catch {
+                std.sys.IoError { .. } => CloseReceipt.IoFailure,
+                _ => CloseReceipt.InvalidLog,
+            }
+            receipt.with_mutex({ mut state => state = result })
+        }
+        std.sys.Clock.sleep(duration)
+    }
+    ..
+}
+
+priv fn check_shared_close(count: u64, spent_ns: u64 = 0)
+    needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let ports = TestPorts {}
+    let group: Vec<Agent> = Vec.new()
+    defer dispose_group(move group, mut ports)?
+    let peers: Vec<SilentPeer> = []
+    for i in 0..count {
+        let session = "silent-$i"
+        group.push(Agent.new(session, session, .Some(session.clone())))
+        let peer = start_silent_peer(dir.path(), session, mut group[i], mut ports)?
+        assert !peers.any({ other => other.pid == peer.pid })
+        assert raktar_host.owner_alive(peer.pid)? && close_count(peer)? == 0
+        peers.push(move peer)
+    }
+    let receipt = std.sync.Shared.new_mutex(CloseReceipt.NoWait)
+    defer receipt.release_mutex()
+    let start = raktar_host.now_ns()
+    let full = raktar_host.Shutdown.at(start)
+    let limit = raktar_host.Shutdown {
+        force: raktar_host.Deadline { end_ns: full.force.end_ns - spent_ns },
+        end: raktar_host.Deadline { end_ns: full.end.end_ns - spent_ns },
+    }
+    provide { FirstCloseWait(peers.clone(), limit.force, receipt.share()) } {
+        shutdown_all(mut group, mut ports, limit)?
+    }
+    let ended = raktar_host.now_ns()
+    let first = receipt.with_mutex({ mut state => state })
+    std.r#test.assert_msg(first == .AllLive, "At the first wait for $count silent peers the result was $first.")
+    assert full.end.end_ns == start + SERVER_STOP_NS
+    let total = spent_ns + (ended - start)
+    std.r#test.assert_msg(ended < limit.end.end_ns,
+        "The stop of $count silent peers took $total ns with $spent_ns ns already spent.")
+    for i in 0..count {
+        assert group[i].worker.record.status == .Stopped && group[i].pid().is_none()
+        assert !raktar_host.owner_alive(peers[i].pid)? && close_count(peers[i])? == 1
+    }
+}

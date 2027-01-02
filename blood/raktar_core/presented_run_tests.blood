@@ -1,0 +1,64 @@
+namespace raktar_core
+
+test "spec13_a3_b2_b3_b13 a cancelled run that started stays visible when both runs end at the same time" {
+    // An equal finish time would hide the second run if it had never started.
+    let promoted = turn_ended(queued_state()?, "run-3", turn(.Completed), queued_facts(6))?
+    let next = turn(.Running)
+    next.attempt_id = "attempt-5"
+    next.turn_id = "second"
+    let started = turn_started(promoted.state, "run-5", next, facts(6))?
+    assert started.state.threads[0].status == .Running
+    next.status = .Cancelled
+    let done = turn_ended(started.state, "run-5", next, facts(6))?
+    let earlier = run_for(done.state, "run-3")?.record
+    let later = run_for(done.state, "run-5")?.record
+    assert earlier.status == .Completed && earlier.completed_at == .Some(6)
+    assert later.started_at == .Some(6) && later.completed_at == earlier.completed_at
+    assert later.status == .Cancelled && presented_run(done.state, "t") == .Some(later)
+    assert done.state.threads[0].status == .Cancelled && unread(done.state, "t")? == .None
+    assert_projection(started.state, done, facts(6))?
+}
+
+priv fn remove_older(state: CoreState, newer: str, now: i64)
+    -> CoreState fails { DecisionError, raktar_messages.CodecError } {
+    let older = run_for(state, "run-5")?.record
+    let visible = run_for(state, newer)?
+    assert older.status == .Queued && older.ordinal < visible.record.ordinal
+    assert presented_run(state, "t") == .Some(visible.record.clone())
+    let remove = raktar_messages.CommandBody.RemoveQueuedMessage { thread_id: "t", run_id: "run-5" }
+    let result = command(state, remove, facts(now))?
+    let gone = run_for(result.state, "run-5")?
+    assert gone.record.status == .Cancelled && gone.record.started_at.is_none()
+    assert gone.record.completed_at == .Some(now) && require_attempt(gone)?.status == .Cancelled
+    assert result.actions.is_empty() && run_for(result.state, newer)? == visible
+    assert presented_run(result.state, "t") == .Some(visible.record)
+    assert result.state.threads[0].status == state.threads[0].status
+    assert_projection(state, result, facts(now))?
+    result.state
+}
+
+test "spec13_a3_b2_b15 removing the older of two queued messages keeps the newer one visible" {
+    let both = command(queued_state()?, send_input("next", .Queue), facts(6))?
+    let after = remove_older(both.state, "run-6", 7)?
+    assert after.threads[0].status == .Queued
+    assert run_for(after, "run-6")?.record.user_message_id == "next"
+    let promoted = turn_ended(after, "run-3", turn(.Completed), next_facts(both, 8))?
+    assert require_start(promoted)?.message.message_id == "next"
+}
+
+test "spec13_a3_b2_b14_b16 removing a formerly held message keeps the newer run running" {
+    let stop = command(queued_state()?, .StopThread("t"), queued_facts(6))?
+    assert stop.state.threads[0].status == .Running && run_for(stop.state, "run-5")?.record.on_hold
+    let done = turn_ended(stop.state, "run-3", turn(.Cancelled), facts(7))?
+    assert done.state.threads[0].status == .Interrupted
+    assert presented_run(done.state, "t") is .Some(run) && run.run_id == "run-3" && run.status == .Interrupted
+    let fresh = command(done.state, send_input("fresh", .Automatic), queued_facts(8))?
+    let next = turn(.Running)
+    next.attempt_id = "attempt-8"
+    next.turn_id = "fresh-turn"
+    let active = turn_started(fresh.state, "run-8", next, facts(9))?
+    assert !run_for(active.state, "run-5")?.record.on_hold
+    let after = remove_older(active.state, "run-8", 10)?
+    assert after.threads[0].status == .Running
+    assert run_for(after, "run-8")?.turn == .Some(next)
+}

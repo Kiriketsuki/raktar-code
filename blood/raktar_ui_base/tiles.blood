@@ -25,13 +25,17 @@ pub fn tile_style(title: str, p: Palette) -> LetterTile {
     LetterTile { signs: move tile.signs, fill: tile_fill(p, tile.color) }
 }
 
-// The adjacent project or environment name already identifies this item.
 pub fn letter_tile<Msg>(mut v: ui.View<Msg>, key: str, title: str, p: Palette) {
     let tile = tile_style(title, p)
-    let style = v.style(ui.Style {
-        bg: .Some(color(tile.fill)), color: .Some(color(p.text)), radius: RADIUS_CONTROL,
-        font: ui.Font.aligned(font(.Body).effective_pt(), ui.FACE_SEMIBOLD, .Center),
-    })
-    v.text_box(key, tile.signs, .Fixed(TILE_SIZE), .Fixed(TILE_SIZE), style)
-    v.decorative()
+    // A text box emits only the letters. The stack paints the square behind them.
+    let surface = v.style(ui.Style { bg: .Some(color(tile.fill)), radius: RADIUS_CONTROL })
+    let side = ui.Sizing.fixed(TILE_SIZE)
+    v.stack(key, ui.Box { w: side, h: side, style: surface }) { mut v =>
+        v.decorative()
+        let ink = v.style(ui.Style {
+            color: .Some(color(p.text)),
+            font: ui.Font.aligned(font(.Body).effective_pt(), ui.FACE_SEMIBOLD, .Center),
+        })
+        v.text_box("signs", tile.signs, .Fill, .Fill, ink)
+    }
 }

@@ -1,0 +1,175 @@
+namespace raktar_provider
+
+priv const DISPATCH_NOTICES: u64 = READ_BATCH_LIMIT * 2 + 1
+
+priv fn dispatch_peer(folder: str, log: str, phase: Phase) -> Provider needs { ProviderHost }
+    fails { std.sys.IoError, NotFound }
+{
+    let old = model_choices("old")
+    let reply = model_choices("from-reply")
+    let release = if phase == .SetModel {
+        """
+        {"method":"n","params":{},"times":$READ_BATCH_LIMIT},
+        {"update":{"sessionUpdate":"config_option_update","configOptions":$old}}
+        """
+    } else {
+        """
+        {"method":"session/request_permission","params":$CLOSE_PERMISSION,"wait":false}
+        """
+    }
+    let script = """
+        {"calls":{
+          "test/release":{"silent":true,"messages":[$release,{"stderr":"$LATE_MARK"}]},
+          "session/set_config_option":[{"result":{"configOptions":$reply}},{}],
+          "session/close":{"after":[{"exit":0}]}},
+         "turns":[{"after":[{"method":"n","params":{},"times":$DISPATCH_NOTICES},{"stderr":"$CACHE_MARK"}]},
+                  {"messages":[{"text":"current"}]}]}
+        """
+    scripted_peer(script, folder, log)?
+}
+
+priv fn dispatch_gap(mut agent: Agent, provider: Provider, folder: str, phase: Phase, mut ports: TestPorts)
+    needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, Malformed, ProviderError }
+{
+    agent.start(provider, "thread", turn_input(folder, 1), mut ports)?
+    drive(mut agent, mut ports, { worker => worker.phase == .Prompt })?
+    send_setup(mut agent)?
+    expect_peer_marker(mut agent, CACHE_MARK)?
+    let start = agent.received
+    finish_turn(mut agent, mut ports)?
+    assert agent.received == start + 1 && agent.worker.outcome() == .Some(.Completed)
+    if phase == .Closing {
+        // Split the first real notice. Leave the other cases in the host buffer.
+        let bytes = std.bytes.Bytes.new()
+        let ends = receive_burst(mut agent, mut bytes, DISPATCH_NOTICES)?
+        assert ends[1] > PREFIX_BYTES && ends[DISPATCH_NOTICES] == bytes.len()
+        agent.closing.bytes.push_bytes(bytes.view_range(0, PREFIX_BYTES))
+        agent.poll(0, mut ports)?
+        assert agent.closing.partial
+        agent.closing.bytes.push_bytes(bytes.view_range(PREFIX_BYTES, bytes.len()))
+        agent_begin_close(mut agent)?
+    } else {
+        let change = turn_input(folder, 2)
+        if phase == .SetModel { change.model = "large" }
+        agent.start(provider, "thread", change, mut ports)?
+    }
+    assert agent.worker.phase == phase
+    for i in 0..2 {
+        if i == 1 { raktar_host.sleep_ns(IO_QUANTUM_NS) }
+        if phase == .Closing { let _ = agent_close_step(mut agent, 0, mut ports)? }
+        else { agent.poll(0, mut ports)? }
+    }
+    assert agent.received > start + 1 && agent.received < start + 1 + DISPATCH_NOTICES
+    assert worker_has_outbound(agent.worker)
+    let head = agent.worker.outbound_head
+    assert agent.worker.outbound[head].call && agent.worker.outbound[head].sent == 0
+    // The peer confirms its separate write before any poll can send the call.
+    release_peer_input(mut agent)?
+}
+
+priv fn check_dispatch_permission(phase: Phase) needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("dispatch")?
+    let provider = dispatch_peer(dir.path(), log, phase)?
+    let ports = TestPorts {}
+    let agent = Agent.new("dispatch", "thread", .None)
+    defer agent.dispose(mut ports)?
+    dispatch_gap(mut agent, provider, dir.path(), phase, mut ports)?
+    if phase == .Prompt {
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Completed)
+        assert agent.worker.items.any({ item => item.body.text == .Some("current") })
+    }
+    agent.close(mut ports)?
+    let wire = std.sys.Fs.read_text(log)?
+    assert agent.pid().is_none() && agent.worker.pending.is_empty()
+    assert count_lines(wire, "test/release") == 1 && count_lines(wire, "session/close") == 1
+    let cards = agent.worker.request_count
+    if phase == .Prompt {
+        assert count_lines(wire, "session/prompt") == 2
+        let before = count_lines(wire.split("cancelled")[0], "session/prompt")
+        std.r#test.assert_msg(before == 1 && cards == 0,
+            "After 129 notices the peer saw $before prompts before cancellation. The worker opened $cards stale cards.")
+    } else {
+        let before = count_lines(wire.split("session/close")[0], "cancelled")
+        std.r#test.assert_msg(before == 1 && cards == 0,
+            "After 129 notices with a split first line the peer got $before/1 cancellations before close.")
+    }
+    check_close_log(wire, 1)?
+}
+
+priv fn check_dispatch_options() needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("dispatch")?
+    let provider = dispatch_peer(dir.path(), log, .SetModel)?
+    let ports = TestPorts {}
+    let agent = Agent.new("dispatch", "thread", .None)
+    defer agent.dispose(mut ports)?
+    dispatch_gap(mut agent, provider, dir.path(), .SetModel, mut ports)?
+    finish_turn(mut agent, mut ports)?
+    assert agent.worker.outcome() == .Some(.Completed)
+    let next = turn_input(dir.path(), 3)
+    next.model = "from-reply"
+    agent.start(provider, "thread", next, mut ports)?
+    finish_turn(mut agent, mut ports)?
+    agent.close(mut ports)?
+    let wire = std.sys.Fs.read_text(log)?
+    assert agent.pid().is_none() && count_lines(wire, "initialize") == 1 && count_lines(wire, "test/release") == 1
+    let models = count_lines(wire, r#""value":"from-reply""#)
+    std.r#test.assert_msg(models == 1, "After 129 notices the peer saw $models/1 selections from the later setup answer.")
+    assert agent.worker.outcome() == .Some(.Completed) && count_lines(wire, "session/prompt") == 3
+    assert count_lines(wire, "session/set_config_option") == 2
+}
+
+priv fn expired_receipt(queued: bool) -> u64 needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("restart")?
+    let script = """
+        {"calls":{"test/release":{"silent":true,"messages":[
+          {"method":"session/request_permission","params":$CLOSE_PERMISSION,"wait":false},{"stderr":"$LATE_MARK"}]}}}
+        """
+    let provider = scripted_peer(script, dir.path(), log)?
+    provider.endpoint = .Some(Endpoint { host: "127.0.0.1", port: 28173, helper: "raktar-tool-helper" })
+    let ports = TestPorts {}
+    let agent = Agent.new("restart", "thread", .None)
+    defer agent.dispose(mut ports)?
+    agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+    finish_turn(mut agent, mut ports)?
+    assert agent.worker.outcome() == .Some(.Completed) && ports.acquired == 1
+    release_peer_input(mut agent)?
+    if queued {
+        assert agent_read(mut agent, READ_NS, mut ports)?
+        assert worker_has_outbound(agent.worker) && agent.worker.outbound[agent.worker.outbound_head].answer
+    }
+    ports.expired = true
+    agent.start(provider, "thread", turn_input(dir.path(), 2), mut ports)?
+    finish_turn(mut agent, mut ports)?
+    assert agent.worker.outcome() == .Some(.Completed) && agent.worker.request_count == 0
+    agent.close(mut ports)?
+    let wire = std.sys.Fs.read_text(log)?
+    let launches = wire.split("initialize")
+    assert agent.pid().is_none() && ports.acquired == 2 && ports.released == 2 && launches.len() == 3
+    assert launches[1].contains("test/release") && !launches[1].contains("session/close")
+    assert launches[2].contains("session/load") && !launches[2].contains("permission-")
+    let received = count_lines(launches[1], "cancelled")
+    check_close_log(wire, received)?
+    received
+}
+
+priv fn check_expired_receipts() needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let unread = expired_receipt(false)?
+    let queued = expired_receipt(true)?
+    std.r#test.assert_msg(unread == 1 && queued == 1,
+        "On lease expiry the original peers got $unread/1 replies for unread requests and $queued/1 for queued answers.")
+}

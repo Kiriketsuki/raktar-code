@@ -7,7 +7,7 @@ priv fn worker_receive_options(mut worker: Worker, id: str, move options: Vec<ra
     }
     if !worker.opened || worker.session.id != id { return }
     worker.session.options = move options
-    if worker.phase is .SetModel | .SetMode { worker.options_changed = true }
+    if (worker.phase is .SetModel | .SetMode) && worker_call_active(worker) { worker.options_changed = true }
     worker_update_report(mut worker)
     worker_publish(mut worker, now)
 }
@@ -22,6 +22,7 @@ priv fn worker_receive_mode(mut worker: Worker, id: str, mode: str) {
 
 priv fn Worker.notice(mut worker: Worker, note: jsonrpc.Notification, now: Time) {
     let update = raktar_provider_acp.decode_update(note)
+    let running = worker_prompt_running(worker)
     match move update {
         .ConfigOptions { session_id, options } => worker_receive_options(mut worker, session_id, move options, now),
         .CurrentMode { session_id, mode_id } => worker_receive_mode(mut worker, session_id, mode_id),
@@ -31,16 +32,16 @@ priv fn Worker.notice(mut worker: Worker, note: jsonrpc.Notification, now: Time)
             worker_unreadable(mut worker, call_id, invalid_kind)
         },
         .Message { session_id, block } => {
-            if worker.phase == .Prompt && session_id == worker.session.id { worker_chunk(mut worker, false, block.text, now) }
+            if running && session_id == worker.session.id { worker_chunk(mut worker, false, block.text, now) }
         },
         .Thought { session_id, block } => {
-            if worker.phase == .Prompt && session_id == worker.session.id { worker_chunk(mut worker, true, block.text, now) }
+            if running && session_id == worker.session.id { worker_chunk(mut worker, true, block.text, now) }
         },
         .ToolCall { session_id, call } | .ToolCallUpdate { session_id, call } => {
-            if worker.phase == .Prompt && session_id == worker.session.id { worker_tool(mut worker, call, now) }
+            if running && session_id == worker.session.id { worker_tool(mut worker, call, now) }
         },
         .Plan { session_id, plan } => {
-            if worker.phase == .Prompt && session_id == worker.session.id { worker_plan(mut worker, plan, now) }
+            if running && session_id == worker.session.id { worker_plan(mut worker, plan, now) }
         },
         .Ignored => (),
     }
@@ -66,6 +67,8 @@ priv fn Worker.result<P: ?Discard + Ports>(mut worker: Worker, raw: str, now: Ti
 priv fn Worker.take_reply(mut worker: Worker, id: jsonrpc.Id) -> bool {
     if !(worker.waiting is .Some(expected) && expected == id) { return false }
     worker.waiting = .None
+    // A close result or error can overtake an answer to a request that arrived during close.
+    if worker.phase == .Closing && (worker_has_outbound(worker) || worker.close_idle_until != 0) { return false }
     worker.deadline = .None
     true
 }
@@ -85,12 +88,19 @@ priv fn Worker.frame<P: ?Discard + Ports>(mut worker: Worker, move frame: raktar
     }
 }
 
+priv fn worker_feed<P: ?Discard + Ports>(mut worker: Worker, mut decoder: raktar_provider_acp.FrameDecoder,
+    bytes: [u8], now: Time, mut ports: P)
+    needs { std.sys.Fs, raktar_paths.NativePaths } fails { ProviderError }
+{
+    let frames = if worker.lease is .Some(lease) { decoder.feed_with_credential(bytes, lease.secret) }
+        else { decoder.feed(bytes) }
+    for frame in move frames { worker.frame(move frame, now, mut ports)? }
+}
+
 priv fn worker_line<P: ?Discard + Ports>(mut worker: Worker, move text: str, now: Time, mut ports: P)
     needs { std.sys.Fs, raktar_paths.NativePaths } fails { ProviderError }
 {
     let decoder = raktar_provider_acp.FrameDecoder.new()
     text.push("\n")
-    let frames = if worker.lease is .Some(lease) { decoder.feed_with_credential(text, lease.secret) }
-        else { decoder.feed(text) }
-    for frame in frames { worker.frame(frame.clone(), now, mut ports)? }
+    worker_feed(mut worker, mut decoder, text, now, mut ports)?
 }

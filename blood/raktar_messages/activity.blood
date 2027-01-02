@@ -45,6 +45,9 @@ pub struct ActivityBody {
     pub request_id: Option<str> = .None,
     @std.Json(omit_empty)
     pub request_kind: Option<RequestKind> = .None,
+    // A file command can start with the same lines as a stored prompt that already includes the paths.
+    @std.Json(omit_empty)
+    pub separate_command: Option<bool> = .None,
     @std.Json(omit_empty)
     pub reason: Option<str> = .None,
     pub paths_unknown: bool = false,

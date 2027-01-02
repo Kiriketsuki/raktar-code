@@ -36,6 +36,7 @@ priv fn update(raw: str) -> raktar_provider_acp.SessionUpdate {
     })
 }
 
+@timeout(secs: 60)
 test "a permission request during close gets a cancellation and no card" {
     provide { ProviderHost } {
         let worker = mock_worker()
@@ -47,9 +48,61 @@ test "a permission request during close gets a cancellation and no card" {
         let request = permission(r#"{"toolCallId":"call","kind":"execute","title":"Run"}"#)?
         worker_permission(mut worker, request, at(1), TestPorts {})?
         assert worker.pending.is_empty() && worker.items.is_empty()
-        assert worker.outbound.len() == 2
-        assert worker.outbound[1].answer && worker.outbound[1].line.contains("cancelled")
+        assert worker.outbound.len() == 2 && worker.outbound[1].call
+        assert worker.outbound[0].answer && worker.outbound[0].line.contains("cancelled")
+        // A started close frame must finish before the next answer can use the pipe.
+        worker.outbound_head = 1
+        worker.outbound[1].sent = 2
+        request.id = jsonrpc.Id.int(2)
+        worker_permission(mut worker, request, at(2), TestPorts {})?
+        assert worker.outbound[1].call && worker.outbound[1].sent == 2
+        assert worker.outbound[2].answer && worker.outbound[2].line.contains("cancelled")
+        let ports = TestPorts {}
+        assert worker.waiting == .Some(jsonrpc.Id.int(1))
+        worker.outbound_head = 2
+        worker.outbound[2].sent = 2
+        let reply = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#
+        worker_line(mut worker, reply, at(3), mut ports)?
+        assert worker.connected && worker.waiting.is_none() && worker_has_outbound(worker)
+        assert worker.outbound[worker.outbound_head].sent == 2
+        worker_tick(mut worker, at(10000), mut ports)?
+        assert !worker.connected
+
+        check_permission_during_close()?
+        check_turn_handoff()?
+        check_steady_sends()?
+        check_cached_permissions()?
+        check_dispatch_permission(.Prompt)?
+        let queued = growing_receipt(.Prompt)?
+        let started = growing_receipt(.Started)?
+        std.r#test.assert_msg(queued == 1 && started == 1,
+            "Before the notice suffix the peers logged $queued/1 queued prompts and $started/1 started prompts.")
     }
+}
+
+priv fn check_permission_during_close() needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("during-close")?
+    let script = """
+        {"calls":{"session/close":{"messages":[
+          {"method":"session/request_permission","params":$CLOSE_PERMISSION}
+        ]}}}
+        """
+    let provider = scripted_peer(script, dir.path(), log)?
+    let ports = TestPorts {}
+    let agent = Agent.new("closing", "thread", .None)
+    defer agent.dispose(mut ports)?
+    agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+    finish_turn(mut agent, mut ports)?
+    agent.close(mut ports)?
+    let wire = std.sys.Fs.read_text(log)?
+    assert count_lines(wire, "session/close") == 1
+    check_close_log(wire, 1)?
+    assert agent.worker.request_count == 0 && agent.worker.pending.is_empty()
+    assert !agent.worker.items.any({ item => item.item_type == .Request })
 }
 
 test "provider modes are checked for each turn without editing the saved mode" {
@@ -82,6 +135,32 @@ test "command read and edit cards use distinct request kinds" {
     for kind in ["edit", "delete", "move"] { assert request_kind(kind) == .FileChange }
 }
 
+priv fn approval_worker(mode: raktar_messages.PermissionMode) -> Worker {
+    let worker = mock_worker()
+    worker.phase = .Prompt
+    worker.session.id = "s"
+    worker.permission = mode
+    worker
+}
+
+priv fn check_approval_paths(worker: Worker, expected: Vec<str>, unknown: bool) needs { std.r#test.Asserts } {
+    assert worker.pending.len() == 1 && worker.outbound.is_empty()
+    let pending = worker.pending[0]
+    let card = pending.card
+    let item = worker.items[pending.item]
+    assert pending.record.status == .Pending && pending.record.answer_state == .Live
+    assert card.kind == .FileChange && card.unknown == unknown
+    assert item.item_type == .Request && item.status == .Waiting && item.body.paths_unknown == unknown
+    assert item.body.request_id == .Some(pending.record.request_id.clone())
+    assert worker.observations.any({ event => event is .Activity(row) && row == item })
+    if card.files != expected || item.body.changed_files != expected {
+        let want = std.json.encode(expected)
+        let shown = std.json.encode(card.files)
+        let waiting = std.json.encode(item.body.changed_files)
+        std.r#test.fail_msg("Expected $want. The card shows $shown. The waiting request holds $waiting.")
+    }
+}
+
 test "a checked field can block an edit but cannot supply the only changed path" {
     let only = permission(r#"{"toolCallId":"t","kind":"edit","rawInput":{"newPath":"only"}}"#)?
     let facts = ToolFacts {}
@@ -95,8 +174,91 @@ test "a checked field can block an edit but cannot supply the only changed path"
     let invalid = permission(r#"{"toolCallId":"t","rawInput":{"oldPath":[]}}"#)?
     tool_facts_apply(mut facts, invalid.tool_call)
     assert facts.paths.unknown
+    provide { ProviderHost } {
+        let worker = approval_worker(.AcceptEdits)
+        worker_permission(mut worker, only, at(0), TestPorts {})?
+        check_approval_paths(worker, ["only"], false)
+        // The view needs the original text to count hidden units and show the end.
+        let text = std.text.repeat("𐐀", 50_000)
+        let name = " $text/end"
+        let long = permission("{\"toolCallId\":\"l\",\"kind\":\"edit\",\"rawInput\":{\"newPath\":\"$name\"}}")?
+        let wide = approval_worker(.AcceptEdits)
+        worker_permission(mut wide, long, at(0), TestPorts {})?
+        check_approval_paths(wide, [name], false)
+        let first = r#"{"sessionUpdate":"tool_call","toolCallId":"e","kind":"edit","rawInput":{"relativePath":"first"}}"#
+        check_full_file_list(first, ["first"])?
+    }
 }
 
+priv fn check_full_file_list(first: str, move expected: Vec<str>) needs { ProviderHost, std.r#test.Asserts }
+    fails { raktar_provider_acp.ProtocolError, ProviderError, raktar_messages.CodecError }
+{
+    let worker = approval_worker(.AcceptEdits)
+    session_update(mut worker, first, 0)?
+    assert worker.items[0].body.changed_files.is_empty()
+    assert worker.items[0].body.paths_unknown == expected.is_empty()
+    let locations: Vec<str> = []
+    let files: Vec<str> = []
+    for i in 0..256 {
+        let name = "file-$i"
+        locations.push("{\"path\":\"$name\"}")
+        files.push(name.clone())
+        expected.push(move name)
+    }
+    let list = std.text.join(locations, ",")
+    let request = permission("{\"toolCallId\":\"e\",\"locations\":[$list]}")?
+    worker_permission(mut worker, request, at(1), TestPorts {})?
+    verify_records(worker.observations)?
+    assert worker.items[0].item_type == .FileChange && worker.items[0].body.changed_files == files
+    assert worker.pending.len() == 1
+    let pending = worker.pending[0]
+    let card = pending.card.files
+    let waiting = worker.items[pending.item].body.changed_files
+    let on_card = card.contains("file-255")
+    let in_request = waiting.contains("file-255")
+    std.r#test.assert_msg(on_card && in_request,
+        "Expected ${expected.len()} names. Found file-255 on card $on_card and in waiting request $in_request.")
+    check_approval_paths(worker, expected, true)
+}
+
+priv fn check_long_history() needs { ProviderHost, std.r#test.Asserts }
+    fails { raktar_provider_acp.ProtocolError, ProviderError, raktar_messages.CodecError }
+{
+    let worker = approval_worker(.AcceptEdits)
+    worker.lease = .Some(Lease { id: "id", secret: "sample" })
+    let first = r#"{"sessionUpdate":"tool_call","toolCallId":"h","kind":"edit","locations":[{"path":"first"}]}"#
+    session_update(mut worker, first, 0)?
+    let chunk = std.text.repeat("x", 1_048_576)
+    let total = "first".len()
+    for i in 0..9 {
+        let name = "~/part-$i-𐐀-${chunk}sample-$i"
+        let update = "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"h\",\"locations\":[{\"path\":\"$name\"}]}"
+        session_update(mut worker, update, i + 1)?
+        total += raktar_messages.utf16_length("\n~/part-$i-𐐀-${chunk}[hidden]-$i")
+    }
+    assert worker.pending.is_empty() && worker.calls.len() == 1
+    let stored = std.text.join(worker.calls[0].facts.paths.named, "\n").len()
+    let indexed = worker.calls[0].facts.paths.seen.len()
+    let request = permission(r#"{"toolCallId":"h","rawInput":{"newPath":"last"}}"#)?
+    worker_permission(mut worker, request, at(10), TestPorts {})?
+    assert worker.items[0].body.changed_files == ["first"]
+    assert worker.pending.len() == 1
+    let pending = worker.pending[0]
+    let item = worker.items[pending.item]
+    let wire = raktar_messages.encode_record(.ActivityItem(item.clone()))?
+    std.r#test.assert_msg(stored <= 262_144 && indexed <= 1 && wire.len() < 1_048_576,
+        "Before approval the call kept $stored bytes and indexed $indexed names. The waiting row took ${wire.len()} bytes.")
+    assert raktar_messages.decode_record(wire)? == .ActivityItem(item.clone())
+    check_approval_paths(worker, item.body.changed_files, true)
+    let kept = std.text.join(item.body.changed_files, "\n")
+    let start = std.text.repeat("x", 96_000)
+    let end = std.text.repeat("x", 4_000)
+    assert kept.starts_with("first\n~/part-0-𐐀-$start") && kept.ends_with("${end}[hidden]-8\nlast")
+    let removed = total + "\nlast".len() - raktar_messages.utf16_length(kept)
+    assert item.body.input.get_view("omitted_path_units") is .Some(value) && value.as_u64() == .Some(removed)
+}
+
+@timeout(secs: 60)
 test "file lists keep changed paths in first seen order and stop at 256" {
     let paths = Paths {}
     for name in ["a", "b", "a", "~/secret", "https://domain/path", "", "c"] {
@@ -109,6 +271,11 @@ test "file lists keep changed paths in first seen order and stop at 256" {
     assert bounded.changed.len() == 256 && !bounded.unknown
     paths_add(mut bounded, "overflow", true)
     assert bounded.unknown && bounded.changed.len() == 256 && bounded.changed[255] == "file-255"
+    provide { ProviderHost } {
+        let blank = r#"{"sessionUpdate":"tool_call","toolCallId":"e","kind":"edit","locations":[{"path":""}]}"#
+        check_full_file_list(blank, [])?
+        check_long_history()?
+    }
 }
 
 test "the unreadable call limit sticks to a worker and includes the next turn" {

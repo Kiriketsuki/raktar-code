@@ -117,6 +117,48 @@ test "a provider update restores focus to start at both sizes and in both themes
     }
 }
 
+test "the welcome headline and whole agent row precede both start actions with Start last" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture()
+    app.page.provider = missing_agent()
+    app.page.input.now = 15_010
+    redraw(mut scene, mut app)
+    let area = gate().child("body")
+    let title = column().child("title")
+    let without = column().child("without")
+    let start = column().child("start")
+    let headline = on_screen(scene, title, 400.0, 360.0)
+    assert scene.a11y.speak(title) == "Welcome to Raktar Code, heading"
+    assert scene.a11y.speak(provider().child("name")) == "Local assistant, heading"
+    let card = scene.rect_of(provider()).unwrap_or(ui.Rect.zero())
+    assert card.w > 0.0 && card.h > 0.0 && headline.bottom() <= card.y
+    for key in ["name", "status", "message", "sign-in", "checked", "refresh", "configure"] {
+        let part = scene.rect_of(provider().child(key)).unwrap_or(ui.Rect.zero())
+        assert part.w > 0.0 && part.h > 0.0
+        assert part.x >= card.x && part.right() <= card.right()
+        assert part.y >= card.y && part.bottom() <= card.bottom()
+    }
+    deliver(mut scene, mut app, .Focus { id: area.child("track").child("thumb") })
+    press(mut scene, mut app, .End)
+    assert scene.scroll_of(area.child("viewport")) > 0.0
+    let moved = scene.rect_of(provider()).unwrap_or(ui.Rect.zero())
+    let configure = on_screen(scene, provider().child("configure"), 400.0, 360.0)
+    let skip = on_screen(scene, without, 400.0, 360.0)
+    let primary = on_screen(scene, start, 400.0, 360.0)
+    assert moved.y < card.y && moved.h == card.h && configure.bottom() <= moved.bottom()
+    assert moved.bottom() <= skip.y && skip.bottom() <= primary.y
+    assert scene.a11y.speak(without) == "Start without an agent, button"
+    assert scene.a11y.speak(start) == "Start, button, dimmed"
+    assert scene.slab.shown.find(start) is .Some(node) &&
+        scene.slab.shown.style[node].bg == .Some(raktar_ui_base.color(app.palette.primary))
+    let decl = scene.slab.v.decl
+    let parent = decl.find(column()).unwrap_or(ui.NO_NODE)
+    assert parent != ui.NO_NODE
+    assert decl.id[parent.to_u64() + 1] == title
+    assert decl.id[decl.end[parent.to_u64()].to_u64() - 1] == start
+}
+
 test "a long provider message scrolls with the column while the title bar stays fixed" {
     let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
     defer scene.close()

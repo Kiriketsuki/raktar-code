@@ -1,0 +1,140 @@
+namespace raktar_provider
+
+priv const CALL_LIMIT_MS: u64 = 90_000
+priv const FIRST_SEND_MS: u64 = 1_000
+priv const SIGN_IN_MS: u64 = 600_000
+
+priv fn start_with_clock(phase: Phase, sign_in: bool, mut ports: TestPorts) -> Worker
+    needs { ProviderHost, std.r#test.Asserts } fails { ProviderError }
+{
+    let worker = Worker.new("w", "thread", .None)
+    if phase is .Load | .Resume { worker.conversation.native_id = .Some("saved") }
+    let provider = mock_worker().provider
+    if sign_in {
+        provider.config.driver_config = .Some(raktar_messages.DriverConfig { auth_method_id: .Some("login") })
+    }
+    worker_start(mut worker, provider, "thread", turn_input(".", 1), at(0), mut ports)?
+    assert worker.phase == .Launch
+    worker_initialize(mut worker)?
+    worker
+}
+
+// Supply the send time only after the worker has queued the expected request.
+priv fn send_at(mut worker: Worker, phase: Phase, ms: u64) -> u64
+    needs { std.r#test.Asserts } fails { std.json.Bad, NotFound }
+{
+    let method = match phase {
+        .Initialize => "initialize",
+        .Authenticate => "authenticate",
+        .New => "session/new",
+        .Load => "session/load",
+        .Resume => "session/resume",
+        .Prompt => "session/prompt",
+        _ => fail NotFound {},
+    }
+    assert worker.phase == phase && worker.outbound.len() == 1 && worker.outbound[0].call
+    assert worker.deadline.is_none()
+    let doc = std.json.Doc.parse(worker.outbound[0].line)?
+    assert case_text(doc.root(), "method")? == method
+    let id = case_field(doc.root(), "id")?.as_u64() ?? fail NotFound {}
+    if phase == .Authenticate {
+        assert case_text(case_field(doc.root(), "params")?, "methodId")? == "login"
+    }
+    worker_clear_outbound(mut worker)
+    worker_sent(mut worker, at(ms))
+    id
+}
+
+priv fn reply_at(mut worker: Worker, id: u64, result: str, ms: u64, mut ports: TestPorts)
+    needs { ProviderHost } fails { ProviderError }
+{
+    let line = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
+    worker_line(mut worker, move line, at(ms), mut ports)?
+}
+
+priv fn still_starting(mut worker: Worker, phase: Phase, ms: u64, mut ports: TestPorts)
+    needs { std.r#test.Asserts } fails { ProviderError }
+{
+    worker_tick(mut worker, at(ms), mut ports)?
+    assert worker.busy() && worker.phase == phase && worker.waiting.is_some()
+    assert worker.connected && worker.turn.is_none() && worker.items.is_empty()
+    assert !worker_has_outbound(worker) && !worker.observations.any({ event => event is .Turn(_) })
+}
+
+priv fn answer_initialize(mut worker: Worker, phase: Phase, mut ports: TestPorts) -> u64
+    needs { ProviderHost, std.r#test.Asserts } fails { ProviderError, std.json.Bad, NotFound }
+{
+    let id = send_at(mut worker, .Initialize, FIRST_SEND_MS)?
+    let answer = FIRST_SEND_MS + CALL_LIMIT_MS - 1
+    still_starting(mut worker, .Initialize, answer, mut ports)?
+    let capabilities = match phase {
+        .Load => r#"{"loadSession":true}"#,
+        .Resume => r#"{"sessionCapabilities":{"resume":{}}}"#,
+        _ => "{}",
+    }
+    let result = "{\"protocolVersion\":1,\"agentCapabilities\":$capabilities}"
+    reply_at(mut worker, id, result, answer, mut ports)?
+    assert worker.phase == phase && worker.record.status == .Ready
+    answer
+}
+
+priv fn complete_session(mut worker: Worker, phase: Phase, sent: u64, mut ports: TestPorts)
+    needs { ProviderHost, std.r#test.Asserts } fails { ProviderError, std.json.Bad, NotFound }
+{
+    let id = send_at(mut worker, phase, sent)?
+    let answer = sent + CALL_LIMIT_MS - 1
+    still_starting(mut worker, phase, answer, mut ports)?
+    let result = if phase == .New { r#"{"sessionId":"fresh"}"# } else { "{}" }
+    reply_at(mut worker, id, result, answer, mut ports)?
+    assert worker.opened && worker.phase == .Prompt
+    assert worker.session.id == (if phase == .New { "fresh" } else { "saved" })
+    let prompt = send_at(mut worker, .Prompt, answer)?
+    assert worker.outcome() == .Some(.Running)
+    reply_at(mut worker, prompt, r#"{"stopReason":"end_turn"}"#, answer + 1, mut ports)?
+    assert worker.outcome() == .Some(.Completed) && !worker.busy() && worker.items.is_empty()
+    assert worker.turn is .Some(turn) && turn.ordinal == 1 && turn.started_at == answer.to_i64()
+    assert worker.record.last_error.is_none() && worker.conversation.status == .Idle
+}
+
+test "provider spec05_a3_e3 spec05_a22_b81 silence on each startup call publishes the reason at 90 seconds" {
+    provide { ProviderHost } {
+        for phase in [Phase.Initialize, .New, .Load, .Resume] {
+            let ports = TestPorts {}
+            let worker = start_with_clock(phase, false, mut ports)?
+            let sent = if phase == .Initialize { FIRST_SEND_MS } else { answer_initialize(mut worker, phase, mut ports)? }
+            let _ = send_at(mut worker, phase, sent)?
+            let limit = sent + CALL_LIMIT_MS
+            still_starting(mut worker, phase, limit - 1, mut ports)?
+            worker_tick(mut worker, at(limit), mut ports)?
+            let detail = "The agent did not answer in 90 seconds."
+            check_open_error(worker, turn_input(".", 1), detail, .Some("transport"))?
+            assert worker.items[0].updated_at == limit.to_i64()
+        }
+    }
+}
+
+test "provider spec05_a22_b81 initialize and each session call can take almost 90 seconds apiece" {
+    provide { ProviderHost } {
+        for phase in [Phase.New, .Load, .Resume] {
+            let ports = TestPorts {}
+            let worker = start_with_clock(phase, false, mut ports)?
+            let next = answer_initialize(mut worker, phase, mut ports)?
+            complete_session(mut worker, phase, next, mut ports)?
+        }
+    }
+}
+
+test "provider spec05_a22_b82 a ten minute sign-in completes before the session gets its own limit" {
+    provide { ProviderHost } {
+        let ports = TestPorts {}
+        let worker = start_with_clock(.New, true, mut ports)?
+        let sent = answer_initialize(mut worker, .Authenticate, mut ports)?
+        let id = send_at(mut worker, .Authenticate, sent)?
+        assert worker.deadline.is_none()
+        still_starting(mut worker, .Authenticate, sent + CALL_LIMIT_MS, mut ports)?
+        let answer = sent + SIGN_IN_MS
+        still_starting(mut worker, .Authenticate, answer, mut ports)?
+        reply_at(mut worker, id, "{}", answer, mut ports)?
+        complete_session(mut worker, .New, answer, mut ports)?
+    }
+}

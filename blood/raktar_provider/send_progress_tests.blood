@@ -1,0 +1,145 @@
+namespace raktar_provider
+
+priv const NOTICE_POLLS: u64 = 8
+priv const READY_NOTICES: u64 = READ_BATCH_LIMIT * NOTICE_POLLS
+priv const PREFIX_BYTES: u64 = 8
+priv const CALL_MARK: str = "call-received"
+
+priv fn steady_script(path: str) -> str {
+    let notices = """
+        {"after":[{"method":"n","params":{},"times":$READY_NOTICES}]}
+        """
+    let seen = """
+        {"messages":[{"stderr":"$CALL_MARK"}]}
+        """
+    if path == "first" {
+        return """
+            {"calls":{"session/new":$notices},"turns":[$seen]}
+            """
+    }
+    if path == "model" || path == "mode" {
+        return """
+            {"calls":{"session/set_config_option":$seen},"turns":[$notices,{}]}
+            """
+    }
+    "{\"turns\":[$notices,$seen]}"
+}
+
+// Capture the real burst first so the peer can confirm a call while notices remain ready.
+priv fn receive_burst(mut agent: Agent, mut bytes: std.bytes.Bytes, count: u64) -> Vec<u64>
+    needs { ProviderHost } fails { std.sys.IoError, ProviderError }
+{
+    let limit = raktar_host.Deadline.after(EXCHANGE_NS)
+    let ends: Vec<u64> = [0u64]
+    let first: u64 = 0
+    while ends.len() <= count {
+        let end = std.bytes.find_byte(bytes.view_of(), first, bytes.len(), '\n')
+        if end == bytes.len() {
+            let n = agent.children[0].read_chunk_within(.Stdout, mut bytes, limit.remaining_ns())?
+            if n is .None | .Some(0) { fail ProviderError.Timeout }
+        } else {
+            first = end + 1
+            ends.push(first)
+        }
+    }
+    ends
+}
+
+priv fn poll_with_notices(mut agent: Agent, mut ports: TestPorts)
+    needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, Malformed, ProviderError }
+{
+    let bytes = std.bytes.Bytes.new()
+    let ends = receive_burst(mut agent, mut bytes, READY_NOTICES)?
+    let start = agent.received
+    let first: u64 = 0
+    // Control the schedule so every normal poll starts with a full batch of complete frames.
+    for _ in 0..NOTICE_POLLS {
+        let end = ends[agent.received - start + READ_BATCH_LIMIT]
+        agent.closing.bytes.push_bytes(bytes.view_range(first, end))
+        first = end
+        agent.poll(0, mut ports)?
+        if !worker_has_outbound(agent.worker) { break }
+        raktar_host.sleep_ns(IO_QUANTUM_NS)
+    }
+    if !worker_has_outbound(agent.worker) { expect_peer_marker(mut agent, CALL_MARK)? }
+    agent.closing.bytes.push_bytes(bytes.view_range(first, bytes.len()))
+}
+
+priv fn start_prompt_line(mut agent: Agent) needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError } {
+    let head = agent.worker.outbound_head
+    let prefix = agent.worker.outbound[head].line[0..PREFIX_BYTES]
+    let sent = agent.children[0].write(prefix)?
+    assert sent == PREFIX_BYTES
+    agent.worker.outbound[head].sent = sent
+}
+
+priv fn check_started_handoff() needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("started")?
+    let provider = handoff_peer(dir.path(), log)?
+    let ports = TestPorts {}
+    let agent = Agent.new("started", "thread", .None)
+    defer agent.dispose(mut ports)?
+    queue_next_turn(mut agent, provider, dir.path(), .Prompt, mut ports)?
+    // Keep the late permission in the same buffer, one notice past the first poll.
+    let bytes = std.bytes.Bytes.new()
+    let _ = receive_burst(mut agent, mut bytes, READ_BATCH_LIMIT + 2)?
+    agent.closing.bytes = move bytes
+    agent.closing.first = 0
+    start_prompt_line(mut agent)?
+    finish_turn(mut agent, mut ports)?
+    assert agent.worker.outcome() == .Some(.Completed) && agent.worker.request_count == 1
+    agent.close(mut ports)?
+    let wire = std.sys.Fs.read_text(log)?
+    assert agent.pid().is_none() && count_lines(wire, "session/prompt") == 2
+    check_close_log(wire, 2, true)?
+}
+
+priv fn steady_send(path: str) -> u64 needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("send")?
+    let provider = scripted_peer(steady_script(path), dir.path(), log)?
+    let ports = TestPorts {}
+    let agent = Agent.new(path, "thread", .None)
+    defer agent.dispose(mut ports)?
+    agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+    if path == "first" {
+        drive(mut agent, mut ports, { worker => worker.phase == .Prompt })?
+    } else {
+        finish_turn(mut agent, mut ports)?
+        let next = turn_input(dir.path(), 2)
+        if path == "model" { next.model = "large" }
+        if path == "mode" { next.work_style = .PlanOnly }
+        agent.start(provider, "thread", next, mut ports)?
+    }
+    assert worker_session_call_queued(agent.worker)
+    if path == "partial" { start_prompt_line(mut agent)? }
+    let setup = path == "model" || path == "mode"
+    let method = if setup { "session/set_config_option" } else { "session/prompt" }
+    let prior = count_lines(std.sys.Fs.read_text(log)?, method)
+    poll_with_notices(mut agent, mut ports)?
+    let seen = count_lines(std.sys.Fs.read_text(log)?, method) - prior
+    finish_turn(mut agent, mut ports)?
+    assert agent.worker.outcome() == .Some(.Completed) && agent.worker.pending.is_empty()
+    agent.close(mut ports)?
+    assert agent.pid().is_none() && count_lines(std.sys.Fs.read_text(log)?, method) == prior + 1
+    seen
+}
+
+priv fn check_steady_sends() needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    check_started_handoff()?
+    let first = steady_send("first")?
+    let next = steady_send("next")?
+    let setup = steady_send("model")? + steady_send("mode")?
+    let partial = steady_send("partial")?
+    let calls = "With full polls the peer logged $first/1 first prompts, $next/1 next prompts, $setup/2 setup calls and $partial/1 started prompts."
+    std.r#test.assert_msg(first == 1 && next == 1 && setup == 2 && partial == 1, "$calls It eventually logged all five calls once.")
+}

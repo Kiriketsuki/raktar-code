@@ -8,6 +8,7 @@ priv fn active_prompt() -> Worker needs { std.r#test.Asserts } fails { ProviderE
     worker_setup(mut worker, at(0))?
     assert worker.phase == .Prompt && worker.waiting == .Some(jsonrpc.Id.int(1))
     worker_clear_outbound(mut worker)
+    worker_sent(mut worker, at(0))
     worker
 }
 

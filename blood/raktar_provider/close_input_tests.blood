@@ -1,0 +1,151 @@
+namespace raktar_provider
+
+priv const INPUT_BYTES: u64 = 8 * 1024 * 1024
+priv const STORAGE_NS: u64 = 4_000_000_000
+priv const NO_CLOSE_CALLS: str = r#"{"initialize":{"result":{"protocolVersion":1,"agentCapabilities":{},"authMethods":[]}}}"#
+
+priv fn large_params(padding: str) -> str {
+    "{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"large\"},\"options\":[],\"_meta\":{\"pad\":\"$padding\"}}"
+}
+
+priv fn input_script(scenario: str) -> str {
+    if scenario == "order" {
+        return """
+            {"calls":{"session/close":{"after":[{"exit":0}]}},"turns":[{"messages":[
+              {"method":"session/request_permission","params":$CLOSE_PERMISSION,"wait":false},
+              {"method":"notice","params":{},"times":$READ_BATCH_LIMIT},
+              {"method":"session/request_permission","params":$CLOSE_PERMISSION,"wait":false}
+            ]}]}
+            """
+    }
+    if scenario == "idle" {
+        return """
+            {"calls":$NO_CLOSE_CALLS,"turns":[{"after":[
+              {"method":"session/request_permission","params":$CLOSE_PERMISSION}
+            ]}]}
+            """
+    }
+    if scenario == "limit" {
+        let allowed = raktar_provider_acp.MAX_LINE_BYTES
+        let over = allowed + 1
+        return """
+            {"calls":$NO_CLOSE_CALLS,"turns":[{"messages":[
+              {"method":"ready","params":{}},{"lineBytes":$allowed},
+              {"method":"session/request_permission","params":$CLOSE_PERMISSION,"on":{"cancelled":[
+                {"lineBytes":$over},{"method":"session/request_permission","params":$CLOSE_PERMISSION}
+              ]}}
+            ]}]}
+            """
+    }
+    // Size the actual JSON-RPC line, excluding the newline and the script wrapper.
+    let empty = large_params("")
+    let line = "{\"jsonrpc\":\"2.0\",\"id\":\"permission-1\",\"method\":\"session/request_permission\",\"params\":$empty}"
+    let params = large_params(std.text.repeat("x", INPUT_BYTES - line.len()))
+    """
+    {"calls":$NO_CLOSE_CALLS,"turns":[{"messages":[
+      {"method":"ready","params":{}},
+      {"method":"session/request_permission","params":$params}
+    ]}]}
+    """
+}
+
+priv fn start_input_peer(scenario: str, folder: str, mut agent: Agent, mut ports: TestPorts)
+    needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, NotFound, ProviderError }
+{
+    let provider = scripted_peer(input_script(scenario), folder, std.path.join(folder, scenario))?
+    agent.start(provider, "thread", turn_input(folder, 1), mut ports)?
+    if scenario == "order" {
+        drive(mut agent, mut ports, { worker => !worker.pending.is_empty() })?
+        assert agent.worker.pending.len() == 1 && agent.worker.caps.session.close
+    } else if scenario == "idle" {
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.phase == .Idle && !agent.worker.caps.session.close
+    } else {
+        drive(mut agent, mut ports, { worker => worker.phase == .Prompt })?
+        send_setup(mut agent)?
+        // Only consume the marker. The large line must cross the pipe during shutdown.
+        assert agent_read(mut agent, EXCHANGE_NS, mut ports)?
+        assert agent.worker.pending.is_empty() && !agent.worker.caps.session.close
+    }
+}
+
+priv fn short_shutdown_log(folder: str, mut ports: TestPorts) -> str
+    needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, Malformed, NotFound, ProviderError }
+{
+    let log = std.path.join(folder, "short")
+    let script = """
+        {"turns":[{"messages":[
+          {"method":"session/request_permission","wait":false,"params":{
+            "sessionId":"s","toolCall":{"toolCallId":"first","kind":"execute","title":"Run"},
+            "options":[{"kind":"allow_once","optionId":"once","name":"Allow once"}]}},
+          {"method":"session/request_permission","params":$CLOSE_PERMISSION}
+        ]}]}
+        """
+    let group: Vec<Agent> = Vec.new()
+    defer dispose_group(move group, mut ports)?
+    group.push(Agent.new("short", "thread", .None))
+    let provider = scripted_peer(script, folder, log)?
+    group[0].start(provider, "thread", turn_input(folder, 1), mut ports)?
+    drive(mut group[0], mut ports, { worker => worker.pending.len() == 2 })?
+    let id = group[0].worker.pending[0].record.request_id.clone()
+    group[0].worker.answer(raktar_messages.AnswerRequest { request_id: id, decision: .Approve }, Time.now())?
+    // Storage has consumed four seconds of the original five. Keep the original cleanup margin.
+    let full = raktar_host.Shutdown.start()
+    let limit = raktar_host.Shutdown {
+        force: raktar_host.Deadline { end_ns: full.force.end_ns - STORAGE_NS },
+        end: raktar_host.Deadline { end_ns: full.end.end_ns - STORAGE_NS },
+    }
+    shutdown_all(mut group, mut ports, limit)?
+    assert !limit.end.is_expired() && group[0].pid().is_none() && group[0].worker.record.status == .Stopped
+    std.sys.Fs.read_text(log)?
+}
+
+priv fn check_active_input() needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let ports = TestPorts {}
+    let group: Vec<Agent> = Vec.new()
+    defer dispose_group(move group, mut ports)?
+    let scenarios: Vec<str> = ["large", "limit", "order", "idle"]
+    let .Some(boundary_index) = scenarios.find_index({ name => name == "limit" }) else { fail NotFound {} }
+    for i in 0..scenarios.len() {
+        group.push(Agent.new(scenarios[i], "thread", .None))
+        start_input_peer(scenarios[i], dir.path(), mut group[i], mut ports)?
+    }
+    let short = short_shutdown_log(dir.path(), mut ports)?
+    let prior = group[boundary_index].received
+    let limit = raktar_host.Shutdown.start()
+    shutdown_all(mut group, mut ports, limit)?
+    let frames = group[boundary_index].received - prior
+    let left = limit.end.remaining_ns()
+    assert !limit.end.is_expired()
+    for i in 0..group.len() {
+        assert group[i].pid().is_none() && group[i].worker.record.status == .Stopped
+        assert group[i].worker.pending.is_empty()
+        assert group[i].worker.request_count == (if scenarios[i] == "order" { 1 } else { 0 })
+    }
+    let large = std.sys.Fs.read_text(dir.join("large")?)?
+    let boundary = std.sys.Fs.read_text(dir.join("limit")?)?
+    let order = std.sys.Fs.read_text(dir.join("order")?)?
+    let idle = std.sys.Fs.read_text(dir.join("idle")?)?
+    let before = count_lines(order.split("session/close")[0], "cancelled")
+    let after = count_lines(idle, "cancelled")
+    let big = count_lines(large, "cancelled")
+    let edge = count_lines(boundary, "cancelled")
+    let chosen = count_lines(short, "selected")
+    let pending = count_lines(short, "cancelled")
+    let receipt = "After 64 notices the peer got $before/2 before close. Idle $after/1, 8 MiB $big/1, limit $edge/1, short $chosen selected and $pending cancelled."
+    std.r#test.assert_msg(before == 2 && after == 1 && big == 1 && edge == 1 && chosen == 1 && pending == 1,
+        "$receipt The provider read $frames complete lines from the limit peer after ready. The stop had $left ns left.")
+    assert count_lines(order, "session/close") == 1
+    assert !idle.contains("session/close") && !large.contains("session/close") && !short.contains("session/close")
+    assert !boundary.contains("session/close") && frames >= 2
+    check_close_log(order, 2)?
+    check_close_log(idle, 1)?
+    check_close_log(large, 1)?
+    check_close_log(boundary, 1)?
+    check_close_log(short, 2, true)?
+    check_limit_progress()?
+}

@@ -24,14 +24,18 @@ priv fn worker_finish(mut worker: Worker, status: raktar_messages.TurnStatus, no
     }
     worker_close_tools(mut worker, result, now)
     worker_set_turn(mut worker, status, now)
+    worker_end_attempt(mut worker)
+    worker_publish(mut worker, now)
+}
+
+priv fn worker_end_attempt(mut worker: Worker) {
     worker.input = .None
     worker.stop_at = .None
-    worker.deadline = .None
+    if !worker.restart_pending { worker.deadline = .None }
     worker.waiting = .None
     worker.phase = if worker.connected { .Idle } else { .Dormant }
     if worker.conversation.status == .Active { worker.conversation.status = .Idle }
     worker.calls = []
-    worker_publish(mut worker, now)
 }
 
 priv fn worker_fail_turn(mut worker: Worker, message: str, move code: Option<str>, now: Time) fails { ProviderError } {
@@ -63,9 +67,7 @@ priv fn worker_prompt_result(mut worker: Worker, reason: raktar_provider_acp.Sto
     }
 }
 
-priv fn worker_stop_setup(mut worker: Worker) {
-    worker.last_setup = .None
-    if !(worker.phase is .SetModel | .SetMode) { return }
+priv fn worker_keep_answers(mut worker: Worker) -> bool {
     let queued = std.mem.take(mut worker.outbound)
     let head = worker.outbound_head
     worker.outbound_head = 0
@@ -75,15 +77,39 @@ priv fn worker_stop_setup(mut worker: Worker) {
         let current = index
         index += 1
         if current < head { continue }
-        if frame.call && frame.sent == 0 {
-            unsent = true
+        if !frame.answer && frame.sent == 0 {
+            if frame.call { unsent = true }
             continue
         }
         // A partial line must finish on the pipe without arming a timer for a later call.
         frame.call = false
         worker.outbound.push(move frame)
     }
-    if !unsent { session_forget_selection(mut worker.session, worker.phase == .SetModel) }
+    unsent
+}
+
+// A partial call owns the rest of the line. No reply can follow it if the call must never arrive.
+priv fn worker_discard_choice(mut worker: Worker) -> bool {
+    if !(worker.phase is .Prompt | .SetModel) || !worker_session_call_queued(worker) { return false }
+    worker.last_setup = .None
+    if !worker_keep_answers(mut worker) { worker_disconnect(mut worker) }
+    true
+}
+
+priv fn worker_stop_setup(mut worker: Worker) {
+    worker.last_setup = .None
+    if worker.phase is .SetModel | .SetMode {
+        if !worker_keep_answers(mut worker) { session_forget_selection(mut worker.session, worker.phase == .SetModel) }
+    }
+    if !worker.opened && !worker.restart_pending { worker_disconnect(mut worker) }
+}
+
+// The thread already recorded Interrupted. No provider turn started and no turn end is due.
+pub fn Worker.cancel_start(mut worker: Worker, attempt: str) {
+    let .Some(input) = worker.input else { return }
+    if input.attempt_id != attempt || worker.turn.is_some() { return }
+    if !worker_discard_choice(mut worker) { worker_stop_setup(mut worker) }
+    worker_end_attempt(mut worker)
 }
 
 pub fn Worker.stop(mut worker: Worker, now: Time) fails { ProviderError } {
@@ -92,10 +118,6 @@ pub fn Worker.stop(mut worker: Worker, now: Time) fails { ProviderError } {
     worker_cancel_requests(mut worker, .Stopped, true, now)?
     if worker.phase != .Prompt {
         worker_stop_setup(mut worker)
-        if !worker.opened {
-            worker.connected = false
-            worker_clear_outbound(mut worker)
-        }
         return worker_finish(mut worker, .Interrupted, now)?
     }
     let line = raktar_provider_acp.cancel(worker.session.id) catch { _ => fail ProviderError.Encoding }

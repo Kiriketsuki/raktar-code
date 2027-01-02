@@ -40,6 +40,14 @@ test "one worker reuses its conversation and applies changed setup before the pr
         assert wire.contains(r#""clientCapabilities":{}"#)
         assert wire.contains(r#""value":"large""#) && wire.contains(r#""value":"plan""#)
         assert wire.contains(r#""value":"ask""#)
+        check_option_order()?
+        check_dispatch_options()?
+        let model = growing_receipt(.Model)?
+        let mode = growing_receipt(.Mode)?
+        std.r#test.assert_msg(model == 1 && mode == 1,
+            "Before the notice suffix the peers logged $model/1 model changes and $mode/1 mode changes.")
+        check_valid_choices()?
+        check_pending_models()?
     }
 }
 
@@ -119,6 +127,9 @@ test "unlisted and refused models fail without a prompt and only opening setup r
             assert !wire.contains("session/prompt")
             assert count_lines(wire, "initialize") == (if scenario == "basic" { 1 } else { 5 })
         }
+        check_retry_reply()?
+        check_withdrawn_choices()?
+        check_settings_prefix()?
     }
 }
 
@@ -138,6 +149,8 @@ test "a stop cancels the turn and refuses a concurrent start" {
         finish_turn(mut agent, mut ports)?
         assert agent.worker.outcome() == .Some(.Interrupted)
         assert agent.worker.record.status == .Ready
+        let stopped = growing_receipt(.Stop)?
+        std.r#test.assert_msg(stopped == 1, "Before the notice suffix the peer logged $stopped/1 Stop notifications.")
     }
 }
 

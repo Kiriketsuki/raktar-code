@@ -71,6 +71,45 @@ test "the scene can reach the retained tail of a cut command with bounded scene 
     assert scene.control(approve(app)) is .Some(_)
 }
 
+test "the approval reason shows both character names between the words in reading order" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 640.0, 540.0)
+    defer scene.close()
+    let app = Example { src: source()? }
+    app.src.timeline.items[0].body.reason = .Some("first\u{202E}second\u{200B}third")
+    refresh(mut scene, mut app)
+    let label = row(app).child("reason-label")
+    assert shows(scene, label, "Reason")
+    let reason = row(app).child("reason")
+    let area = bounds(scene, reason)
+    assert area.x >= 0.0 && area.right() <= 640.0 && area.y >= 0.0 && area.bottom() <= 540.0
+    let decl = scene.slab.v.decl
+    let parent = decl.find(reason).unwrap_or(ui.NO_NODE)
+    assert parent != ui.NO_NODE
+    let expected = ["first", "U+202E", "second", "U+200B", "third"]
+    let count = 0u64
+    let right = area.x
+    let previous = scene.a11y.curr.find(label).unwrap_or(std.u64.MAX)
+    for i in parent.to_u64()..decl.end[parent.to_u64()].to_u64() {
+        if decl.text_len[i] == 0 { continue }
+        assert count < expected.len()
+        let span = decl.id[i]
+        let word = expected[count]
+        assert shows(scene, span, word)
+        let ink = if word.starts_with("U+") { app.palette.warning } else { app.palette.text }
+        assert scene.slab.shown.find(span) is .Some(node) &&
+            scene.slab.shown.style[node].color == .Some(raktar_ui_base.color(ink))
+        let rect = bounds(scene, span)
+        assert rect.x >= right && rect.right() <= area.right()
+        assert rect.y == area.y && rect.bottom() <= area.bottom()
+        let position = scene.a11y.curr.find(span).unwrap_or(0)
+        assert position > previous && scene.a11y.speak(span) == "$word, text"
+        previous = position
+        right = rect.right()
+        count += 1
+    }
+    assert count == expected.len()
+}
+
 test "the detail and reason use a distinct style for control names" {
     for palette in [raktar_ui_base.light(), raktar_ui_base.dark()] {
         let scene = ui.Scene.open<Message>(CAPACITY, 550.0, 600.0)

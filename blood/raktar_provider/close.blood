@@ -1,53 +1,117 @@
 namespace raktar_provider
 
-priv fn worker_begin_close(mut worker: Worker, live: bool, now: Time) fails { ProviderError } {
-    worker_cancel_requests(mut worker, .Closed, false, now)?
-    if worker.busy() { worker_finish(mut worker, .Interrupted, now)? }
-    let writing = worker_outbound_writing(worker)
+priv const CLOSE_IDLE_MS: u64 = 100
+
+@derive(Copy, Eq)
+priv enum CloseReason { Orderly, Settings, Replace }
+
+priv fn worker_draining(worker: Worker) -> bool {
+    worker.phase == .Closing || worker.restart_pending
+}
+
+priv fn worker_begin_close(mut worker: Worker, live: bool, now: Time, reason: CloseReason = .Orderly)
+    fails { ProviderError }
+{
+    let send = live && worker.connected
+    let _ = worker_keep_answers(mut worker)
+    // A partial notification can finish before the close call.
+    let close = send && worker.opened && worker.caps.session.close && !worker.restart_pending &&
+        !worker.outbound.any({ frame => frame.answer })
+    worker.restart_pending = false
+    worker.close_idle_until = 0
+    worker_cancel_requests(mut worker, .Closed, send, now)?
+    if worker.busy() && reason is .Settings {
+        worker_close_tools(mut worker, .Interrupted, now)
+        worker_fail_turn(mut worker, "Provider settings changed. Start the turn again.", .None, now)?
+    } else if worker.busy() {
+        worker_finish(mut worker, .Interrupted, now)?
+    }
     worker.phase = .Closing
-    if !live || !worker.connected || !worker.opened || writing || !worker.caps.session.close {
+    worker.waiting = .None
+    // Any live pipe can hold a permission, even before a queued prompt or setup leaves the app.
+    if !send {
         worker_disconnect(mut worker)
         return
     }
-    worker_clear_outbound(mut worker)
-    let id = worker_next_id(mut worker)?
-    let line = raktar_provider_acp.close_session(id, worker.session.id) catch { _ => fail ProviderError.Encoding }
-    worker_issue(mut worker, .Closing, move id, move line)
+    if close {
+        let id = worker_next_id(mut worker)?
+        let line = raktar_provider_acp.close_session(id, worker.session.id) catch { _ => fail ProviderError.Encoding }
+        worker_issue(mut worker, .Closing, move id, move line)
+    } else {
+        worker.close_idle_until = now.ms.saturating_add(CLOSE_IDLE_MS)
+    }
     worker.deadline = .Some(now.ms.saturating_add(CLOSE_MS))
 }
 
-priv fn worker_closed<P: ?Discard + Ports>(mut worker: Worker, now: Time, mut ports: P) {
+priv fn worker_closed<P: ?Discard + Ports>(mut worker: Worker, now: Time, mut ports: P,
+    reason: CloseReason = .Orderly)
+{
     worker_disconnect(mut worker)
-    worker_release(mut worker, .Closed, mut ports)
+    // The same owner still needs its reservation while an unfinished start changes settings.
+    if reason != .Replace { worker_release(mut worker, .Closed, mut ports) }
     worker.phase = .Closed
     worker.record.status = .Stopped
     worker.conversation.worker_id = .None
     worker_publish(mut worker, now)
 }
 
-priv fn agent_begin_close(mut agent: Agent) needs { ProviderHost } fails { ProviderError } {
+priv fn agent_begin_close(mut agent: Agent, reason: CloseReason = .Orderly) needs { ProviderHost } fails { ProviderError } {
     if agent.worker.phase is .Closing | .Closed { return }
     let live = !agent.children.is_empty() && !agent.write_failed && (try agent.children[0].try_wait()) is .Ok(.None)
-    worker_begin_close(mut agent.worker, live, Time.now())?
+    worker_begin_close(mut agent.worker, live, Time.now(), reason)?
+    end_read_window(mut agent.closing)
+    if agent.worker.waiting.is_some() {
+        agent.closing.drain_until = .Some(raktar_host.Deadline.after(IO_QUANTUM_NS))
+    }
+}
+
+priv fn agent_close_step<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports: P,
+    close_until: Option<raktar_host.Deadline> = .None) -> CloseStep
+    needs { ProviderHost } fails { ProviderError }
+{
+    let writing = worker_outbound_writing(agent.worker)
+    let ns = if writing || (worker_has_outbound(agent.worker) && !agent.closing.partial) { 0u64 } else { wait_ns }
+    let input = agent_drain_input(mut agent, ns, mut ports, close_until)?
+    let now = Time.now()
+    worker_tick(mut agent.worker, now, mut ports)?
+    if !agent.worker.connected { return .Stopped }
+    if input == .Progress && agent.worker.waiting.is_none() {
+        agent.worker.close_idle_until = now.ms.saturating_add(CLOSE_IDLE_MS)
+    }
+    let wrote = agent_write(mut agent, input is .Idle | .Ready)
+    if agent.write_failed {
+        worker_lost(mut agent.worker, .Disconnect, now, mut ports)?
+        return .Stopped
+    }
+    if wrote || input == .Ready { return .Progress }
+    if writing && agent.closing.retry_until is .Some(until) && !until.is_expired() { return .Retry }
+    if input == .Idle && agent.worker.waiting.is_none() && !worker_has_outbound(agent.worker) &&
+        now.ms >= agent.worker.close_idle_until {
+        if agent.worker.restart_pending { worker_restart(mut agent.worker) }
+        else { worker_disconnect(mut agent.worker) }
+        return .Stopped
+    }
+    input
 }
 
 pub fn Agent.close<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
     needs { ProviderHost } fails { ProviderError }
 {
-    agent.finish_close(mut ports) catch { _ => fail ProviderError.Cleanup }
+    agent.finish_close(mut ports, .Orderly) catch { _ => fail ProviderError.Cleanup }
 }
 
-priv fn Agent.finish_close<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
+priv fn Agent.finish_close<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, reason: CloseReason)
     needs { ProviderHost } fails { ProviderError, std.sys.IoError }
 {
     if agent.worker.phase == .Closed { return }
-    agent_begin_close(mut agent)?
+    agent_begin_close(mut agent, reason)?
     while agent.worker.connected {
-        agent_flush(mut agent)
-        let _ = agent_read(mut agent, IO_QUANTUM_NS, mut ports)?
-        worker_tick(mut agent.worker, Time.now(), mut ports)?
+        let step = agent_close_step(mut agent, IO_QUANTUM_NS, mut ports)?
+        if (step == .Idle && worker_has_outbound(agent.worker)) || (step == .Partial && worker_outbound_writing(agent.worker)) {
+            raktar_host.sleep_ns(CLOSE_POLL_NS)
+        }
     }
-    worker_closed(mut agent.worker, Time.now(), mut ports)
+    worker_closed(mut agent.worker, Time.now(), mut ports, reason)
     agent_reap(mut agent)?
 }
 
@@ -71,6 +135,8 @@ priv fn worker_replace(mut worker: Worker) {
     next.item_count = worker.item_count
     next.request_count = worker.request_count
     next.turn_count = worker.turn_count
+    next.lease = worker.lease.take()
+    next.attached = worker.attached
     next.observations = std.mem.take(mut worker.observations)
     next.logs = std.mem.take(mut worker.logs)
     worker = move next
@@ -80,25 +146,24 @@ pub fn Agent.settings<P: ?Discard + Ports>(mut agent: Agent, next: Provider, mut
     needs { ProviderHost } fails { ProviderError }
 {
     if agent.worker.phase == .Closed || !agent.worker.provider.changed(next) { return }
-    let now = Time.now()
     let starting = agent.worker.busy() && agent.worker.turn.is_none() && agent.worker.starts < MAX_STARTS
+    // An ordinary close can finish a partial line. Only the replacement may send this turn.
+    let _ = worker_discard_choice(mut agent.worker)
     if starting {
-        let input = agent.worker.input.clone()
+        let .Some(turn) = move agent.worker.input.take() else { fail ProviderError.InvalidTurn }
         let count = agent.worker.starts
-        agent.worker.input = .None
-        agent.close(mut ports)?
-        if input is .Some(turn) {
-            worker_replace(mut agent.worker)
-            let thread = agent.worker.conversation.thread_id.clone()
-            worker_start(mut agent.worker, next, thread, turn, Time.now(), mut ports)?
-            agent.worker.starts = count
-        }
+        let same = agent.worker.provider.config.provider_id == next.config.provider_id
+        let keep = same && next.endpoint.is_some() && provider_valid(next)
+        let reason = if keep { CloseReason.Replace } else { CloseReason.Orderly }
+        let resumed = false
+        defer { if !resumed { worker_release(mut agent.worker, .Abandoned, mut ports) } }
+        agent.finish_close(mut ports, reason) catch { _ => fail ProviderError.Cleanup }
+        worker_replace(mut agent.worker)
+        let thread = agent.worker.conversation.thread_id.clone()
+        worker_start(mut agent.worker, next, thread, turn, Time.now(), mut ports)?
+        agent.worker.starts = count
+        resumed = agent.worker.busy()
         return
     }
-    if agent.worker.busy() {
-        worker_close_tools(mut agent.worker, .Interrupted, now)
-        worker_cancel_requests(mut agent.worker, .Closed, false, now)?
-        worker_fail_turn(mut agent.worker, "Provider settings changed. Start the turn again.", .None, now)?
-    }
-    agent.close(mut ports)?
+    agent.finish_close(mut ports, .Settings) catch { _ => fail ProviderError.Cleanup }
 }

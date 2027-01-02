@@ -1,0 +1,88 @@
+namespace raktar_ui_composer
+
+priv fn picker_icon(index: u64) -> ui.Id {
+    list().child("viewport").child("content").child("item-$index").child("icon")
+}
+
+priv fn picker_fill(frame: ui.engine.FrameBuffers, box: ui.Rect, rgb: u32) -> bool {
+    let expected = raktar_ui_base.color(rgb)
+    for quad in frame.quads {
+        if quad.kind != ui.engine.QUAD_RECT || frame_rect(quad.rect) != box { continue }
+        // Indexed quads keep the clip bounds inline and carry the slot in their flags.
+        let clip = frame_rect(quad.clip)
+        if !ui.engine.is_no_clip(clip) && !fits(clip, box) { return false }
+        let fill = std.simd.f16x4.to_array(quad.fill)
+        return fill[3].to_f32() == 1.0 && fill[0] == expected.r.to_f16() &&
+            fill[1] == expected.g.to_f16() && fill[2] == expected.b.to_f16()
+    }
+    false
+}
+
+priv fn expect_picker_tile(scene: ui.Scene<ComposerEvent>, app: Example, index: u64, title: str, signs: str) {
+    let icon = picker_icon(index)
+    let box = bounds(scene, icon)
+    assert box.w == raktar_ui_base.TILE_SIZE && box.h == box.w
+    assert fits(bounds(scene, list().child("viewport")), box)
+    let name = painted(scene, app, option_at(index), title, app.palette.text)
+    assert box.right() < name.x && box.y < name.bottom() && name.y < box.bottom()
+    assert accessible_label(scene, option_at(index), title)
+    let letters = painted(scene, app, icon, signs, app.palette.text)
+    assert fits(box, letters)
+    let decl = scene.slab.v.decl
+    let first = (decl.find(icon) ?? ui.NO_NODE).to_u64()
+    assert first < decl.len()
+    for i in first..decl.end[first].to_u64() { assert scene.a11y.speak(decl.id[i]).is_empty() }
+    let frame = ui.engine.FrameBuffers.empty()
+    frame.ensure_for(decl, scene.slab.shown)
+    ui.engine.encode_gpu(decl, scene.slab.shown, app.palette.theme(), mut frame)
+    assert picker_fill(frame, box, raktar_ui_base.tile_style(title, app.palette).fill)
+}
+
+priv fn open_tile_picker(palette: raktar_ui_base.Palette) fails { std.json.Bad } {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, VIEW_WIDTH, VIEW_HEIGHT)
+    defer scene.close()
+    let app = example()?
+    app.palette = palette
+    app.src.catalogs[1].projects[0].title = "map7 tools"
+    paint(mut scene, mut app)
+    click(mut scene, mut app, body().child("heading"))
+    expect_picker_tile(scene, app, 0, "Harbor", "HR")
+    expect_picker_tile(scene, app, 1, "map7 tools", "M7")
+    assert accessible_label(scene, option_at(2), "Add project")
+    assert scene.rect_of(picker_icon(2)) is .None
+}
+
+test "07 A17 B34 B39 B40 the light picker paints each tile before its named project" {
+    open_tile_picker(raktar_ui_base.light())?
+}
+
+test "07 A17 B34 B39 B40 the dark picker paints each tile before its named project" {
+    open_tile_picker(raktar_ui_base.dark())?
+}
+
+priv fn indexed_picker_fill(box: ui.Rect, clip: ui.Rect, rgb: u32) -> bool {
+    let frame = ui.engine.FrameBuffers.empty()
+    // Slot zero covers the tile even when the active clip cuts it.
+    frame.clips.push(ui.engine.clip_rect(box))
+    let slot = frame.clips.len().to_u32()
+    let radius = raktar_ui_base.RADIUS_CONTROL
+    frame.clips.push(ui.engine.clip_rect_uniform(clip, radius))
+    let square = ui.engine.quad(box, clip, ui.engine.QUAD_RECT, 0, radius, 0.0,
+        raktar_ui_base.color(rgb), ui.Color.clear(), 0.0, 0.0, 0.0, 1.0)
+    let indexed = square.with_clip_ix(slot)
+    assert (indexed.flags & ui.engine.QUAD_CLIP_INDEX) != 0 && frame_rect(indexed.clip) == clip
+    frame.quads.push(indexed)
+    picker_fill(frame, box, rgb)
+}
+
+test "07 A17 the picker accepts a whole tile and rejects a cut tile as an indexed clip moves" {
+    let span = raktar_ui_base.TILE_SIZE + 2.0 * PAD
+    let full = ui.Rect.new(PAD, PAD, span, span)
+    let box = full.inset(PAD)
+    let cut = full.offset(-PAD, 2.0 * PAD)
+    for palette in [raktar_ui_base.light(), raktar_ui_base.dark()] {
+        let rgb = raktar_ui_base.tile_style("Harbor", palette).fill
+        assert indexed_picker_fill(box, full, rgb)
+        assert !indexed_picker_fill(box, cut, rgb)
+    }
+}

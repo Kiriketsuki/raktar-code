@@ -16,18 +16,18 @@ pub fn stop_ready_check(mut child: raktar_host.Child) needs { ProviderHost } fai
     child.stop_until(raktar_host.Deadline.after(0))?
 }
 
-priv fn Agent.shutdown_step<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, limit: raktar_host.Shutdown) -> bool
+priv fn Agent.shutdown_step<P: ?Discard + Ports>(mut agent: Agent, mut ports: P,
+    close_until: raktar_host.Deadline, force: raktar_host.Deadline) -> CloseStep
     needs { ProviderHost } fails { ProviderError, std.sys.IoError }
 {
-    if agent.worker.phase == .Closed { return true }
-    if agent.worker.connected && limit.force.remaining_ns() > GRACE_RESERVE_NS {
-        agent_flush(mut agent)
-        let _ = agent_read(mut agent, 0, mut ports)?
-        if agent.worker.connected { return false }
+    if agent.worker.phase == .Closed { return .Stopped }
+    if agent.worker.connected && !close_until.is_expired() {
+        let step = agent_close_step(mut agent, 0, mut ports, .Some(close_until))?
+        if step != .Stopped { return step }
     }
     worker_closed(mut agent.worker, Time.now(), mut ports)
-    if !agent.children.is_empty() { agent.children[0].begin_stop(limit.force)? }
-    true
+    if !agent.children.is_empty() { agent.children[0].begin_stop(force)? }
+    .Stopped
 }
 
 priv fn Agent.final_stop(mut agent: Agent, limit: raktar_host.Shutdown)
@@ -48,18 +48,29 @@ pub fn shutdown_all<P: ?Discard + Ports>(mut group: Vec<Agent>, mut ports: P, li
             failed = true
             worker_disconnect(mut agent.worker)
         }
+        // A ready answer can leave immediately, even if storage used most of the stop budget.
+        if agent.worker.connected && !limit.force.is_expired() { agent_flush(mut agent, false) }
     }
+    // Keep the normal process grace when possible. Reserve at most half of the remaining time.
+    let reserve = std.num.min(GRACE_RESERVE_NS, limit.force.remaining_ns() / 2)
+    let close_until = raktar_host.Deadline { end_ns: limit.force.end_ns.saturating_sub(reserve) }
     loop {
         let done = true
+        let again = false
         for agent in mut group {
-            let result: Option<bool> = try agent.shutdown_step(mut ports, limit)
+            let result: Option<CloseStep> = try agent.shutdown_step(mut ports, close_until, limit.force)
             if result is .None {
                 failed = true
                 worker_closed(mut agent.worker, Time.now(), mut ports)
-            } else if result is .Some(false) { done = false }
+            } else if result is .Some(step) && step != .Stopped {
+                done = false
+                if step is .Progress | .Retry { again = true }
+            }
         }
         if done { break }
-        raktar_host.sleep_ns(CLOSE_POLL_NS)
+        if !again {
+            raktar_host.sleep_ns(std.num.min(CLOSE_POLL_NS, close_until.remaining_ns()))
+        }
     }
     for agent in mut group {
         if (try agent.final_stop(limit)).is_err() { failed = true }

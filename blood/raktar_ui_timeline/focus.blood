@@ -147,6 +147,23 @@ priv fn reveal_selection<Msg>(state: Timeline, scene: ui.Scene<Msg>, root: ui.Id
     req.input(scene)
 }
 
+priv fn button_focus<Msg>(scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    let focus = scene.focused()
+    let .Some(node) = scene.a11y.node(focus) else { return false }
+    if node.role is .Button { return true }
+    if !(node.role is .Switch) { return false }
+    // Only this conversation's Work panel button uses a switch role to report its open state.
+    let tree = scene.slab.v.decl
+    let .Some(index) = tree.find(root) else { return false }
+    let parent = tree.parent[index.to_u64()]
+    while parent != ui.NO_NODE {
+        let i = parent.to_u64()
+        if focus == raktar_ui_base.work_panel_toggle_id(tree.id[i]) { return true }
+        parent = tree.parent[i]
+    }
+    false
+}
+
 priv fn focus_step<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, composer: ui.Id) -> Option<Step> {
     let id = root.child("header").child("rename").child("field")
     if state.focus_editor {
@@ -155,7 +172,7 @@ priv fn focus_step<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, 
     }
     if state.editor.active && (state.blur || scene.control(id) is .None) {
         state.blur = true
-        let button = scene.a11y.node(scene.focused()) is .Some(node) && node.role is .Button
+        let button = button_focus(scene, root)
         return .Some(.Event(.FinishBlur { epoch: state.epoch, button }))
     }
     if state.selection is .Some(selection) && selection.focus {

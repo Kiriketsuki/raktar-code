@@ -1,0 +1,123 @@
+namespace raktar_server
+
+priv fn queue_start(mut service: Service, home: str, config: raktar_messages.ProviderConfigInput)
+    needs { Workers, std.sys.Env, std.r#test.Asserts } fails { raktar_wire.ErrorPayload }
+{
+    // Supply readiness so the turn itself encounters the launch or handshake failure.
+    let (owner, _) = seed_bench_store(mut service, home, 1, 0)?
+    let settings = raktar_messages.Command { command_id: "peer", body: .SaveProviderConfig(config.clone()) }
+    let _ = decide(mut service, .User(owner.clone(), move settings, .None))?
+    let message = raktar_messages.Command {
+        command_id: "send", body: .SendMessage {
+            thread_id: "t0", message_id: "first", text: "Question", delivery: .Automatic,
+        },
+    }
+    let _ = decide(mut service, .User(owner, move message, .None))?
+    next_action(mut service)?
+    assert service.agents.len() == 1 && service.agents[0].worker.phase == .Launch
+}
+
+priv const HANDSHAKE_LIMIT_NS: u64 = 90_000_000_000
+
+// Agent.poll also waits for the live child to exit. Keep its sleeps on the host clock.
+priv layer AfterHandshakeLimit: std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now().saturating_add(HANDSHAKE_LIMIT_NS) }
+    ..
+}
+
+test "server spec05_a3_e3 a new wait keeps its full duration after the handshake expires" {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        let start = raktar_host.now_ns()
+        let handshake = raktar_host.Deadline.after(std.time.seconds(90).ns.to_u64())
+        provide { AfterHandshakeLimit } {
+            assert raktar_host.now_ns() == handshake.end_ns
+            let wait = raktar_host.Deadline.after(POLL_NS)
+            assert wait.remaining_ns() == POLL_NS
+            raktar_host.sleep_ns(POLL_NS)
+            assert wait.is_expired()
+        }
+        assert raktar_host.now_ns() == start + POLL_NS
+    }
+}
+
+priv fn expire_handshake(mut service: Service, log: str)
+    needs { Workers, std.sys.Env, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed, raktar_provider.ProviderError, raktar_wire.ErrorPayload }
+{
+    let limit = raktar_host.Deadline.after(START_NS)
+    loop {
+        if limit.is_expired() { fail invalid() }
+        service.agents[0].poll(0, mut service.keys)?
+        assert service.agents[0].worker.phase == .Initialize
+        if std.sys.Fs.exists(log)? && std.sys.Fs.read_text(log)?.contains("initialize") { break }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    assert service.agents[0].pid().is_some()
+    provide { AfterHandshakeLimit } {
+        service.agents[0].poll(0, mut service.keys)?
+    }
+    assert service.agents[0].pid().is_none()
+    assert service.agents[0].worker.outcome() == .Some(.Failed)
+}
+
+priv fn check_start_history(mut service: Service, detail: str)
+    needs { Workers, std.sys.Env, std.r#test.Asserts }
+    fails { raktar_wire.ErrorPayload, raktar_queries.QueryError }
+{
+    let limit = raktar_host.Deadline.after(START_NS)
+    while !service.agents.is_empty() {
+        if limit.is_expired() { fail invalid() }
+        poll_workers(mut service)
+        if !service.agents.is_empty() { raktar_host.sleep_ns(POLL_NS) }
+    }
+    let view_ = projections(mut service)?
+    let thread = raktar_queries.read_thread_snapshot(view_, "t0")?
+    assert thread.runs.len() == 1 && thread.runs[0].status == .Failed
+    assert thread.attempts.len() == 1 && thread.attempts[0].status == .Failed
+    let page = raktar_queries.read_thread_history(view_, "t0", .None)?
+    assert thread.items == page.items
+    let errors = [item.clone() for item in page.items if item.item_type == .Error]
+    assert errors.len() == 1
+    let error = errors[0]
+    assert error.status == .Failed && error.thread_id == "t0" && error.body.label == "Start failed"
+    assert error.run_id == .Some(thread.runs[0].run_id.clone())
+    assert error.attempt_id == .Some(thread.attempts[0].attempt_id.clone())
+    let reason = "Could not open the conversation. $detail Check the installation and sign-in, then try again."
+    assert error.body.text == .Some(reason)
+}
+
+@timeout(secs: 120)
+test "server spec05_a3_e2_e3 spec05_a25_b92 the thread snapshot and history show the exact startup failure" {
+    provide { ServerHost, AddressLookup.Empty } {
+        let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+        for scenario in ["missing", "silent-initialize", "v2"] {
+            let dir = std.test.TempDir.new()?
+            defer dir.close()?
+            let service = test_service(dir.path())?
+            defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+            let log = dir.join("handshake")?
+            let config = raktar_messages.ProviderConfigInput {
+                provider_id: LOCAL, executable: peer.clone(),
+                arguments: ["--scenario", scenario.clone(), "--log", log.clone()],
+            }
+            if scenario == "missing" { config.executable = dir.join("absent-agent.exe")? }
+            queue_start(mut service, dir.path(), config)?
+            if scenario == "silent-initialize" { expire_handshake(mut service, log)? }
+            let detail = match scenario {
+                "missing" => "The agent did not start.",
+                "silent-initialize" => "The agent did not answer in 90 seconds.",
+                _ => "The agent did not return a valid version one reply.",
+            }
+            check_start_history(mut service, detail)?
+            if scenario == "missing" {
+                assert !std.sys.Fs.exists(log)?
+            } else {
+                let offer = std.json.Doc.parse(std.sys.Fs.read_text(log)?)?
+                let .Some(params) = offer.root().get("params") else { fail invalid() }
+                assert params.get("protocolVersion") is .Some(version) && version.as_u64() == .Some(1)
+            }
+        }
+    }
+}

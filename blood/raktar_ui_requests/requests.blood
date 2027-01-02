@@ -31,6 +31,7 @@ pub struct RequestRow {
     priv detail_layout: TextLayout = TextLayout {},
     priv reason_layout: TextLayout = TextLayout {},
     priv detail_raw: str = "",
+    priv omitted_units: u64 = 0,
     priv reason_raw: str = "",
     priv raw_ready: bool = false,
     priv last_width: f32 = 0.0,

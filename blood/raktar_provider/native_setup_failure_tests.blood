@@ -1,0 +1,124 @@
+namespace raktar_provider
+
+@derive(Copy, Eq)
+priv enum SetupFault { Exit, Refusal }
+
+priv fn setup_fault_script(fault: SetupFault) -> str {
+    let call = match fault {
+        .Exit => r#"{"messages":[{"exit":7}]}"#,
+        .Refusal => r#"{"error":{"code":-32602,"message":"Rejected by the test peer"}}"#,
+    }
+    "{\"logStartup\":true,\"calls\":{\"session/set_config_option\":$call}}"
+}
+
+priv fn check_setup_calls(trace: str, warm: bool, model: bool)
+    needs { std.r#test.Asserts } fails { std.json.Bad, NotFound }
+{
+    let calls: Vec<str> = []
+    for line in trace.split("\n") {
+        if line.trim().is_empty() { continue }
+        let frame = std.json.Doc.parse(line)?
+        let root = frame.root()
+        if root.get("cwd").is_some() {
+            calls.push("launch")
+            continue
+        }
+        let method = case_text(root, "method")?
+        if method == "session/set_config_option" {
+            let params = case_field(root, "params")?
+            assert case_text(params, "sessionId")? == "s"
+            assert case_text(params, "configId")? == (if model { "model" } else { "mode" })
+            assert case_text(params, "value")? == (if model { "large" } else { "plan" })
+        }
+        calls.push(move method)
+    }
+    let expected: Vec<str> = ["launch", "initialize", "session/new"]
+    if warm { expected.push("session/prompt") }
+    expected.push("session/set_config_option")
+    if !warm {
+        for _ in 1..5 {
+            expected.push("launch")
+            expected.push("initialize")
+            expected.push("session/load")
+            expected.push("session/set_config_option")
+        }
+    }
+    assert calls == expected
+}
+
+priv fn check_setup_fault(worker: Worker, input: raktar_messages.StartTurn, fault: SetupFault, model: bool)
+    needs { std.r#test.Asserts } fails { raktar_messages.CodecError }
+{
+    if fault == .Exit {
+        let reason = "Could not start the turn. Exit code 7. Check the installation and sign-in, then try again."
+        check_start_error(worker, input, reason, .Some("transport"))?
+    } else if model {
+        let advice = "Start a new thread with another model or use an agent that offers this model."
+        let reason = "The agent did not accept model large. $advice"
+        check_start_error(worker, input, reason, .Some("model-unavailable"))?
+    } else {
+        let advice = "Check the installation and sign-in, then try again."
+        let reason = "Could not start the turn. The agent refused the setup. $advice"
+        check_start_error(worker, input, reason, .None)?
+    }
+}
+
+priv fn fail_live_setup(fault: SetupFault, warm: bool, model: bool)
+    needs { ProviderHost, std.r#test.Asserts }
+    fails { ProviderError, std.sys.IoError, NotFound, Malformed, std.json.Bad, raktar_messages.CodecError }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("setup")?
+    let provider = scripted_peer(setup_fault_script(fault), dir.path(), log)?
+    let ports = TestPorts {}
+    let agent = Agent.new("w", "thread", .None)
+    defer agent.dispose(mut ports)?
+    if warm {
+        agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Completed) && agent.worker.opened && agent.pid().is_some()
+        let _ = agent.worker.take_observations()
+    }
+    let input = turn_input(dir.path(), if warm { 2 } else { 1 })
+    if model { input.model = "large" } else { input.work_style = .PlanOnly }
+    agent.start(provider, "thread", input, mut ports)?
+    if warm {
+        assert agent.worker.phase == (if model { Phase.SetModel } else { Phase.SetMode })
+    } else {
+        assert agent.worker.phase == .Launch
+    }
+    finish_turn(mut agent, mut ports)?
+    assert agent.worker.starts == (if warm { 0 } else { 5 })
+    assert agent.pid().is_none() == (fault == .Exit)
+    check_setup_fault(agent.worker, input, fault, model)?
+    check_setup_calls(std.sys.Fs.read_text(log)?, warm, model)?
+}
+
+@timeout(secs: 90)
+test "provider spec05_a38_b128 an exit during setup on the open worker fails the second turn without a retry" {
+    provide { ProviderHost } {
+        for model in [true, false] { fail_live_setup(.Exit, true, model)? }
+    }
+}
+
+@timeout(secs: 90)
+test "provider spec05_a38_b128 an error reply during setup on the open worker fails the second turn without a retry" {
+    provide { ProviderHost } {
+        for model in [true, false] { fail_live_setup(.Refusal, true, model)? }
+    }
+}
+
+@timeout(secs: 90)
+test "provider spec05_a38_b128 an exit during setup on a new worker fails after five starts" {
+    provide { ProviderHost } {
+        for model in [true, false] { fail_live_setup(.Exit, false, model)? }
+    }
+}
+
+@timeout(secs: 90)
+test "provider spec05_a38_b128 an error reply during setup on a new worker fails after five starts" {
+    provide { ProviderHost } {
+        for model in [true, false] { fail_live_setup(.Refusal, false, model)? }
+    }
+}

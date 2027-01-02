@@ -9,7 +9,8 @@ priv const OUTBOUND_COMPACT_MIN: u64 = 64
 
 @derive(Copy, Eq, Show)
 pub enum Phase {
-    Dormant, Launch, Initialize, Authenticate, New, Load, Resume, SetModel, SetMode, Idle, Prompt, Grace, Closing, Closed,
+    Dormant, Launch, Initialize, Authenticate, New, Load, Resume, CheckModel, SetModel, SetMode,
+    Idle, Prompt, Grace, Closing, Closed,
 }
 
 priv struct Outbound {
@@ -42,13 +43,16 @@ pub struct Worker {
     priv waiting: Option<jsonrpc.Id> = .None,
     priv outbound: Vec<Outbound> = [],
     priv outbound_head: u64 = 0,
+    priv before_call: bool = false,
     priv deadline: Option<u64> = .None,
+    priv close_idle_until: u64 = 0,
     priv stop_at: Option<u64> = .None,
     priv connected: bool = false,
     priv opened: bool = false,
     priv attempted: bool = false,
     priv first: bool = false,
     priv retryable: bool = false,
+    priv restart_pending: bool = false,
     priv starts: u64 = 0,
     priv fallback: bool = false,
     priv early_failure: bool = true,
@@ -56,6 +60,7 @@ pub struct Worker {
     priv last_setup: Option<Setup> = .None,
     priv options_changed: bool = false,
     priv native_set: bool = false,
+    priv option_id: str = "",
     priv target: str = "",
     priv marks: Marks = Marks {},
     priv calls: Vec<Call> = [],
@@ -170,6 +175,7 @@ priv fn worker_start<P: ?Discard + Ports>(mut worker: Worker, provider: Provider
         worker_fail_turn(mut worker, "Could not open the conversation. Check the tool endpoint.", .None, now)?
         return
     }
+    if worker.restart_pending { return }
     if !worker.connected { worker_restart(mut worker) }
     else if !worker.opened { worker_open_session(mut worker, now)? }
     else { worker_setup(mut worker, now)? }
@@ -181,9 +187,13 @@ priv fn folder_exists(path: str) -> bool needs { std.sys.Fs } {
 }
 
 priv fn worker_restart(mut worker: Worker) {
-    worker.phase = .Launch
+    // Stop or a failed claim can end the turn while the old process still has replies to read.
+    worker.phase = if worker.busy() { .Launch } else { .Dormant }
     worker.connected = false
     worker.opened = false
+    worker.before_call = false
+    worker.restart_pending = false
+    worker.close_idle_until = 0
     worker.early_failure = true
     worker.fallback = false
     worker.early = Early {}
@@ -198,6 +208,27 @@ priv fn worker_restart(mut worker: Worker) {
 
 priv fn worker_has_outbound(worker: Worker) -> bool {
     worker.outbound_head < worker.outbound.len()
+}
+
+// The next turn can be queued while the pipe still holds requests from the previous one.
+priv fn worker_session_call_index(worker: Worker) -> Option<u64> {
+    if !(worker.phase is .Prompt | .SetModel | .SetMode) { return .None }
+    for i in worker.outbound_head..worker.outbound.len() {
+        if worker.outbound[i].call { return .Some(i) }
+    }
+    .None
+}
+
+priv fn worker_session_call_queued(worker: Worker) -> bool {
+    worker_session_call_index(worker).is_some()
+}
+
+priv fn worker_call_active(worker: Worker) -> bool {
+    !worker.restart_pending && !worker.before_call && !worker_session_call_queued(worker)
+}
+
+priv fn worker_prompt_running(worker: Worker) -> bool {
+    worker.phase == .Prompt && worker_call_active(worker)
 }
 
 priv fn worker_outbound_writing(worker: Worker) -> bool {
@@ -237,6 +268,13 @@ priv fn worker_sent(mut worker: Worker, now: Time) {
         .Initialize | .New | .Load | .Resume => .Some(now.ms.saturating_add(STARTUP_MS)),
         .Closing => .Some(now.ms.saturating_add(CLOSE_MS)),
         _ => .None,
+    }
+    // Until the prompt is complete, a model error still belongs to the start of the turn.
+    if worker.phase == .Prompt {
+        worker.early_failure = false
+        worker.conversation.status = .Active
+        worker_publish(mut worker, now)
+        worker_set_turn(mut worker, .Running, now)
     }
 }
 

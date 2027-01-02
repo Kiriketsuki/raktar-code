@@ -174,14 +174,98 @@ test "the header toggles an empty panel and describes its state and default bind
     press(mut scene, mut app, .Tab)
     assert scene.focused() == toggle()
     assert shows(scene, root().child("hint"), "Show work panel (Control+Alt+B)")
-    assert scene.rect_of(panel()) is .None
+    check_toggle(scene, false)
     press(mut scene, mut app, .Space)
-    assert shows(scene, panel(), "No open files")
-    assert scene.a11y.speak(toggle()).contains("selected")
+    check_toggle(scene, true)
+    assert scene.focused() == panel().child("hide")
     close_key(mut scene, mut app)
     assert scene.rect_of(panel()) is .Some(_)
     toggle_key(mut scene, mut app)
-    assert scene.rect_of(panel()) is .None && app.intents.is_empty()
+    check_toggle(scene, false)
+    assert scene.focused() == composer()
+    assert app.intents.is_empty()
+}
+
+priv fn check_packed_toggle(scene: ui.Scene<Message>, flags: u8) {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let focus = scene.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    assert focus == .Some(scene.focused())
+    for node in nodes {
+        if node.id != toggle().bits { continue }
+        let start = node.label_at.to_u64()
+        let end = start + node.label_len.to_u64()
+        assert std.text.from_utf8_lossy(bytes.view_of()[start..end]) == "Work panel"
+        assert node.role == ui.engine.Role.Switch.raw()
+        assert node.flags == flags && node.value_len == 0
+        return
+    }
+    assert false
+}
+
+priv fn check_toggle(scene: ui.Scene<Message>, open: bool) {
+    let id = toggle()
+    let rect = bounds(scene, id)
+    let header = bounds(scene, thread().child("header"))
+    assert header.right() <= bounds(scene, thread()).right()
+    assert rect.x >= header.x && rect.right() <= header.right()
+    assert rect.y >= header.y && rect.bottom() <= header.bottom()
+    assert rect.h == raktar_ui_base.CONTROL_HEIGHT
+    assert shows(scene, id, "Work panel") && scene.control(id) is .Some(_)
+    assert scene.a11y.speak(id).contains("Work panel")
+    check_packed_toggle(scene, if open { ui.CHECKED } else { 0u8 })
+    assert live_style(scene, id).bg is .Some(fill) && fill.a > 0.0
+    if open {
+        assert bounds(scene, panel()).x >= bounds(scene, thread()).right()
+        assert shows(scene, panel(), "No open files")
+    } else {
+        assert scene.rect_of(panel()) is .None
+    }
+}
+
+test "the work panel control shows and reports the panel state through both activations" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1300.0, 640.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    let id = toggle()
+    check_toggle(scene, false)
+    let closed = live_style(scene, id).bg
+    assert closed == .Some(raktar_ui_base.color(app.palette.raised))
+    let description = scene.a11y.speak(id)
+    deliver(mut scene, mut app, .Activate { id })
+    check_toggle(scene, true)
+    let active = live_style(scene, id).bg
+    assert active == .Some(raktar_ui_base.color(app.palette.selected))
+    assert active != closed
+    assert scene.a11y.speak(id) != description
+    deliver(mut scene, mut app, .Activate { id })
+    check_toggle(scene, false)
+    assert live_style(scene, id).bg == closed
+    assert scene.a11y.speak(id) == description
+}
+
+test "the work panel switch follows the saved shortcut in the tooltip and at the keyboard" {
+    for platform in [raktar_view.Platform.Windows, raktar_view.Platform.Linux] {
+        let scene = ui.Scene.open<Message>(CAPACITY, 1300.0, 640.0)
+        defer scene.close()
+        let app = Sample { palette: raktar_ui_base.dark() }
+        app.src.shortcuts.platform = platform
+        app.src.bindings.toggle = "Primary+J"
+        refresh(mut scene, mut app)
+        press(mut scene, mut app, .Tab)
+        assert scene.focused() == toggle()
+        assert shows(scene, root().child("hint"), "Show work panel (Control+J)")
+        toggle_key(mut scene, mut app)
+        check_toggle(scene, false)
+        press(mut scene, mut app, .Char { ch: 'j' }, ui.Mods { cmd: true })
+        check_toggle(scene, true)
+        deliver(mut scene, mut app, .Focus { id: toggle() })
+        assert shows(scene, root().child("hint"), "Hide work panel (Control+J)")
+        press(mut scene, mut app, .Enter)
+        check_toggle(scene, false)
+    }
 }
 
 test "the header stays disabled with no project" {
@@ -190,10 +274,14 @@ test "the header stays disabled with no project" {
     let app = Sample {}
     app.src.project_open = false
     refresh(mut scene, mut app)
+    check_packed_toggle(scene, ui.DISABLED)
+    assert scene.control(toggle()) is .None
     assert scene.a11y.speak(toggle()).contains("dimmed")
+    deliver(mut scene, mut app, .Activate { id: toggle() })
     click(mut scene, mut app, toggle())
     toggle_key(mut scene, mut app)
     preview(mut scene, mut app, "one.txt")
+    check_packed_toggle(scene, ui.DISABLED)
     assert scene.rect_of(panel()) is .None && app.intents.is_empty()
     press(mut scene, mut app, .Tab)
     assert scene.focused() == composer()

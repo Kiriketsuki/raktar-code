@@ -1,0 +1,75 @@
+namespace raktar_ui_sidebar
+
+priv const BAR_OPAQUE: u8 = 255
+
+priv fn bar_frame(scene: ui.Scene<Message>, palette: raktar_ui_base.Palette) -> ui.engine.FrameBuffers {
+    let frame = ui.engine.FrameBuffers.empty()
+    frame.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, palette.theme(), mut frame)
+    frame
+}
+
+priv fn bar_letters(scene: ui.Scene<Message>, frame: ui.engine.FrameBuffers, tile: ui.Id, ink: u32) {
+    let decl = scene.slab.v.decl
+    let first = (decl.find(tile) ?? ui.NO_NODE).to_u64()
+    assert first < decl.len()
+    let count = 0u64
+    for i in first..decl.end[first].to_u64() {
+        assert scene.a11y.speak(decl.id[i]).is_empty()
+        if !has_text(scene, decl.id[i], "HR") { continue }
+        for run in frame.runs {
+            if run.byte_off != decl.text_at[i] || run.byte_len != decl.text_len[i] { continue }
+            let shift = std.simd.f32x2.to_array(run.shift)
+            let at = status_rect(run.rect).offset(shift[0], shift[1])
+            let clip = status_clip(frame, run)
+            assert fits_status(bounds(scene, tile), at) && (ui.engine.is_no_clip(clip) || fits_status(clip, at))
+            assert scene.slab.laid.line[i] > 0.0 && scene.slab.laid.line[i] <= at.w + STATUS_EPSILON
+            assert run.size_milli.to_f32() / STATUS_SIZE_UNITS >= raktar_ui_base.font(.Caption).effective_pt()
+            let rgb = (run.rgba[0].to_u32() << 16) | (run.rgba[1].to_u32() << 8) | run.rgba[2].to_u32()
+            assert run.rgba[3] == BAR_OPAQUE && rgb == ink
+            count += 1
+        }
+    }
+    assert count == 1
+}
+
+priv fn bar_square(quad: ui.engine.QuadInst, box: ui.Rect, rgb: u32) -> bool {
+    if quad.kind != ui.engine.QUAD_RECT || status_rect(quad.rect) != box { return false }
+    let clip = status_rect(quad.clip)
+    if !ui.engine.is_no_clip(clip) && !fits_status(clip, box) { return false }
+    let fill = std.simd.f16x4.to_array(quad.fill)
+    let expected = raktar_ui_base.color(rgb)
+    fill[3].to_f32() == 1.0 && fill[0] == expected.r.to_f16() &&
+        fill[1] == expected.g.to_f16() && fill[2] == expected.b.to_f16()
+}
+
+test "07 A17 B34 B39 B40 the top bar repaints its tile when the palette changes and clears it without a project" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, STATUS_WIDTH, STATUS_HEIGHT)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    app.source.history = app.source.history.push(key_at().route())
+    let bar = root().child("body").child("layout").child("work").child("bar")
+    let tile = bar.child("tile")
+    let project = bar.child("project")
+    for palette in [raktar_ui_base.light(), raktar_ui_base.dark()] {
+        app.palette = palette
+        refresh(mut scene, mut app)
+        let box = bounds(scene, tile)
+        assert box.w == raktar_ui_base.TILE_SIZE && box.h == box.w && fits_status(bounds(scene, bar), box)
+        assert box.right() < bounds(scene, project).x && scene.a11y.speak(project).contains("Harbor")
+        assert scene.a11y.node(project) is .Some(name) && name.label_len.to_u64() == "Harbor".len()
+        let frame = bar_frame(scene, palette)
+        bar_letters(scene, frame, tile, palette.text)
+        let fill = raktar_ui_base.tile_style("Harbor", palette).fill
+        assert frame.quads.any({ q => bar_square(q, box, fill) })
+        app.source.catalogs[0].projects = []
+        refresh(mut scene, mut app)
+        assert has_text(scene, bar.child("title"), "Repair gate")
+        assert scene.rect_of(tile) is .None && scene.rect_of(project) is .None
+        let empty = bar_frame(scene, palette)
+        assert !empty.quads.any({ q => status_rect(q.rect) == box })
+        app.source.catalogs = [catalog()?]
+        refresh(mut scene, mut app)
+    }
+}

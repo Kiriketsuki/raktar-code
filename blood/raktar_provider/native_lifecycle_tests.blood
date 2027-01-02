@@ -97,10 +97,11 @@ test "expired credentials restart only agents that can recover the session" {
             agent.close(mut ports)?
             assert ports.released == ports.acquired && agent.worker.lease.is_none()
         }
+        check_expired_receipts()?
     }
 }
 
-test "a user answer resolves exactly one request and does not grant an always option" {
+test "provider spec12_a11_b22 the live prompt has no deadline and an answer resolves only one request" {
     provide { ProviderHost } {
         let dir = peer_dir()?
         defer dir.close()?
@@ -111,6 +112,8 @@ test "a user answer resolves exactly one request and does not grant an always op
             defer agent.dispose(mut ports)?
             agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
             drive(mut agent, mut ports, { worker => !worker.pending.is_empty() })?
+            assert agent.worker.phase == .Prompt && agent.worker.waiting.is_some()
+            assert agent.worker.deadline.is_none() && agent.worker.stop_at.is_none()
             let id = agent.worker.pending[0].record.request_id.clone()
             let request = raktar_messages.AnswerRequest { request_id: id, decision: .Decline }
             agent.worker.answer(request, Time.now())?
@@ -147,7 +150,10 @@ test "a settings edit interrupts live tools and cancels cards while a label edit
     provide { ProviderHost } {
         let dir = peer_dir()?
         defer dir.close()?
+        let log = dir.join("settings")?
         let provider = fixture_provider("approval")?
+        provider.config.arguments.push("--log")
+        provider.config.arguments.push(log.clone())
         let ports = TestPorts {}
         let agent = Agent.new("w", "thread", .None)
         defer agent.dispose(mut ports)?
@@ -163,5 +169,9 @@ test "a settings edit interrupts live tools and cancels cards while a label edit
         assert agent.pid().is_none() && agent.worker.pending.is_empty()
         assert agent.worker.outcome() == .Some(.Failed)
         assert agent.worker.items.any({ i => i.item_type == .Request && i.status == .Cancelled })
+        let wire = std.sys.Fs.read_text(log)?
+        check_close_log(wire, 1)?
+        assert count_lines(wire, "session/close") == 1
+        assert wire.split("session/close")[0].contains("cancelled")
     }
 }

@@ -57,6 +57,13 @@ priv fn observed_target(engine: Engine, item: Observation) -> (str, str) fails {
 pub fn Engine.observe<O: ?Discard + Observer>(
     mut engine: Engine, item: Observation, facts_: raktar_core.DecisionFacts, mut observer: O,
 ) -> Outcome fails { EngineError } {
+    engine.observe_with_stop(item, facts_, mut observer, { => false })?
+}
+
+// Check for Stop after both store reads. A terminal decision can otherwise promote a queued message during shutdown.
+pub fn Engine.observe_with_stop<O: ?Discard + Observer>(
+    mut engine: Engine, item: Observation, facts_: raktar_core.DecisionFacts, mut observer: O, stopping: () -> bool,
+) -> Outcome fails { EngineError } {
     let id = checked_id(facts_.source_id)?
     let (thread, name) = observed_target(engine, item)?
     let cmd = raktar_store.Command {
@@ -65,6 +72,10 @@ pub fn Engine.observe<O: ?Discard + Observer>(
     if engine.record(cmd.command_id)? is .Some(record) { return repeat(mut engine, cmd, record)? }
     let input = command_facts(engine, facts_, cmd)?
     if item is .Activity(row) { read_item(engine.current, row.item_id, mut input)? }
+    let actions: Option<Vec<raktar_store.Action>> = if item is .TurnEnded(_, _) | .TurnDisconnected(_, _) {
+        .Some(pending(engine.db, .Some(cmd.target.clone()))?)
+    } else { .None }
+    if stopping() { input.server_stopping = true }
     let decision = try { decide_observation(engine.state, item, input)? } catch { e => fail refuse(engine.db, cmd, e) }
     // A provider can report a turn before the worker reports its start result.
     match item {
@@ -73,7 +84,7 @@ pub fn Engine.observe<O: ?Discard + Observer>(
             decision.cancellations.push(.StartAttempt(turn.attempt_id.clone())),
         _ => (),
     }
-    let batch = prepare_batch(engine, cmd, decision)?
+    let batch = prepare_batch(engine, cmd, decision, move actions)?
     let saved = commit(mut engine, move batch)?
     install(mut engine, move decision, move saved, mut observer)?
 }
@@ -97,8 +108,10 @@ pub fn ApprovalRecords.release(move records: ApprovalRecords) {
 // A committed choice can still be waiting for its action claim. Never wait on the database to find it.
 pub fn ApprovalRecords.saved_answer(records: ApprovalRecords, pending: raktar_messages.RequestRecord)
     -> Option<raktar_messages.ApprovalDecision> fails { EngineError } {
-    if records.uncertain { fail .WorkerUnavailable }
-    let .Some(row) = records.source.snapshot.lookup("request", pending.request_id) else { return .None }
+    let .Some(row) = records.source.snapshot.lookup("request", pending.request_id) else {
+        if records.uncertain { fail .WorkerUnavailable }
+        return .None
+    }
     let record = try { raktar_messages.decode_record(row.record_text)? } catch { e => fail EngineError.Codec(e) }
     let .Request(request) = record else { fail EngineError.InvalidRecord }
     if request.request_id != pending.request_id || request.thread_id != pending.thread_id ||
@@ -106,6 +119,8 @@ pub fn ApprovalRecords.saved_answer(records: ApprovalRecords, pending: raktar_me
         fail .InvalidRecord
     }
     if (request.status == .Resolved) != request.decision.is_some() { fail .InvalidRecord }
+    // The engine installs a generation only after its commit reply. A later lost reply cannot revoke that choice.
+    if records.uncertain && request.decision.is_none() { fail .WorkerUnavailable }
     request.decision
 }
 

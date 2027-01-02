@@ -18,20 +18,21 @@ priv fn track_worker_events(mut service: Service, events: [raktar_messages.Event
         if event.payload is .RequestResolved(row) && active_agent(service, row.thread_id) is .Some(i) {
             service.agents[i].worker.confirm_answer(row)
         }
-        if event.payload is .EmergencyStopped(_) {
+        if event.payload is .EmergencyStopped(_) | .ThreadDeleted(_) {
             let _ = service.replacements.remove(event.stream)
         }
         let .AttemptStatusChanged(old) = event.payload else { continue }
-        if !(old.status is .Superseded | .Interrupted) { continue }
+        if !(old.status is .Superseded | .Interrupted | .Cancelled) { continue }
         let .Some(current) = service.attempts.lookup_str(event.stream) else { continue }
         if current.id != old.attempt_id { continue }
         if old.status == .Superseded {
             service.replacements.insert(event.stream.clone(), .Pending)
-        } else if !current.started && !current.ended {
-            let .Some(i) = active_agent(service, event.stream) else { continue }
-            service.agents[i].worker.cancel_start(old.attempt_id)
-            // A local start failure can still await its first poll. The committed Stop takes precedence.
-            let _ = service.agents[i].worker.take_observations()
+        } else if !current.ended {
+            if !current.started && active_agent(service, event.stream) is .Some(i) {
+                service.agents[i].worker.cancel_start(old.attempt_id)
+                let _ = service.agents[i].worker.take_observations()
+            }
+            // Delete or Emergency stop can commit before the last prompt bytes arrive.
             current.ended = true
             service.attempts.insert(event.stream.clone(), move current)
         }

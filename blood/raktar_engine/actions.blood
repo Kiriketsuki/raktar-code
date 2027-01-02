@@ -48,11 +48,10 @@ priv fn pending(db: Database, move thread: Option<str>) -> Vec<raktar_store.Acti
     rows
 }
 
-priv fn cancellations(db: Database, selections: Vec<raktar_core.Cancellation>, thread: Option<str>)
+priv fn cancellations(rows: [raktar_store.Action], selections: [raktar_core.Cancellation])
     -> Vec<raktar_store.Cancellation> fails { EngineError } {
     let result: Vec<raktar_store.Cancellation> = []
-    if selections.is_empty() { return result }
-    for row in pending(db, thread.clone())? {
+    for row in rows {
         let action = decode_action(row)?
         for choice in selections {
             if !raktar_core.cancels(choice, action) { continue }

@@ -12,9 +12,10 @@ priv fn save_turn_result(mut service: Service, move item: raktar_engine.Observat
     let state = get_switch(service.wait.flag)
     if state.failed || (state.stop.is_some() && !state.finishing_writes) { fail internal() }
     let .Observe(event, input) = build_work(service, .Signal(move item))? else { fail internal() }
-    input.server_stopping = state.stop.is_some()
+    let flag = share_switch(service.wait.flag)
+    defer release_switch(move flag)
     let paused = pause_workers(mut service)
-    let result = try service.engine.observe(event, input, mut service.log)
+    let result = try service.engine.observe_with_stop(event, input, mut service.log, { => closed_switch(flag) })
     if paused { resume_workers(mut service) }
     if result is .Err(error) { fail engine_error(error) }
     if !closed_switch(service.wait.flag) { flush(mut service) }
@@ -47,13 +48,18 @@ priv fn worker_event(mut service: Service, thread: str, mut current: Attempt, tu
     schedule(mut service, thread)
 }
 
+// The opening activity and the request arrive together. The listener can own the worker by the second save.
 priv fn pending_request(mut service: Service, run: str, request: raktar_messages.RequestRecord,
-    index: u64) needs { Workers } fails { raktar_wire.ErrorPayload } {
+    messages: [raktar_provider.Observation], terminal: bool) needs { Workers } fails { raktar_wire.ErrorPayload } {
     if request.status != .Pending { return }
-    let position = service.agents[index].worker.items.find_index({ row => row.item_id == request.turn_step_id })
-    let .Some(i) = position else { fail internal() }
-    let body = service.agents[index].worker.items[i].body.clone()
-    observe(mut service, .RequestRaised(run.clone(), request.clone(), move body))?
+    for message in messages {
+        let .Activity(row) = message else { continue }
+        if row.item_id != request.turn_step_id || row.status != .Waiting || row.item_type != .Request { continue }
+        let item = raktar_engine.Observation.RequestRaised(run.clone(), request.clone(), row.body.clone())
+        if terminal { return save_turn_result(mut service, move item)? }
+        return observe(mut service, move item)?
+    }
+    fail internal()
 }
 
 priv fn save_conversation(mut service: Service, current: Attempt, row: raktar_provider.Conversation)
@@ -75,8 +81,9 @@ priv fn save_conversation(mut service: Service, current: Attempt, row: raktar_pr
 }
 
 priv fn apply_observations(mut service: Service, mut current: Attempt, thread: str,
-    messages: [raktar_provider.Observation], index: u64, terminal: bool)
+    messages: [raktar_provider.Observation], terminal: bool)
     needs { Workers } fails { raktar_wire.ErrorPayload } {
+    if current.ended { return }
     // The provider reports expiry before the failed turn. An exit also fails the turn but cancels its requests.
     let expired_turn: Option<str> = .None
     for message in messages {
@@ -84,7 +91,7 @@ priv fn apply_observations(mut service: Service, mut current: Attempt, thread: s
         if message is .Request(row) && row.status == .Expired { expired_turn = row.provider_turn_id.clone() }
         if closed_switch(service.wait.flag) {
             if !terminal || current.ended { return }
-            if !(message is .Turn(_) | .Activity(_)) { continue }
+            if !(message is .Turn(_) | .Activity(_) | .Request(_)) { continue }
         }
         match message {
             .Worker(_) => (),
@@ -104,7 +111,7 @@ priv fn apply_observations(mut service: Service, mut current: Attempt, thread: s
                     else { observe(mut service, .Activity(item.clone()))? }
                 }
             },
-            .Request(request) => pending_request(mut service, current.run, request, index)?,
+            .Request(request) => pending_request(mut service, current.run, request, messages, terminal)?,
             .StopTimeout => observe(mut service, .StopUnanswered(current.run.clone()))?,
         }
     }
@@ -124,7 +131,7 @@ priv fn publish_observations(mut service: Service, index: u64, thread: str, mut 
     needs { Workers } fails { raktar_wire.ErrorPayload } {
     let messages = service.agents[index].worker.take_observations()
     let terminal = active && messages.any({ event => event is .Turn(turn) && turn.status is .Failed | .Completed })
-    apply_observations(mut service, mut current, thread, messages, index, terminal)?
+    apply_observations(mut service, mut current, thread, messages, terminal)?
 }
 
 priv fn poll_agent(mut service: Service, index: u64) -> bool
@@ -139,7 +146,10 @@ priv fn poll_agent(mut service: Service, index: u64) -> bool
     for line in logs { std.sys.Stdio.eprintln(line) }
     publish_observations(mut service, index, thread, mut current, active)?
     // The listener can already own this worker after any storage operation.
-    if closed_switch(flag) { return true }
+    if closed_switch(flag) {
+        service.attempts.insert(thread, move current)
+        return true
+    }
     let lost = poll.is_none() || service.agents[index].worker.phase == .Closed ||
         service.agents[index].worker.record.status == .Error
     if service.replacements.lookup_str(thread).is_some() {

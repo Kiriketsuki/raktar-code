@@ -16,14 +16,18 @@ priv fn model_change(change: raktar_messages.ReadModelChange, now: i64) -> rakta
     }
 }
 
-priv fn prepare_batch(engine: Engine, cmd: raktar_store.Command, decision: raktar_core.DecisionOutcome)
+priv fn prepare_batch(engine: Engine, cmd: raktar_store.Command, decision: raktar_core.DecisionOutcome,
+    move loaded: Option<Vec<raktar_store.Action>> = .None)
     -> raktar_store.Commit fails { EngineError } {
     let batch = raktar_store.Commit { command: cmd.clone(), return_events: true }
     if decision.reply is .Some(reply) { batch.stored_reply = .Some(std.json.encode(reply)) }
     for event in decision.events { batch.events.push(new_event(engine.state, cmd, event, batch.events.len())?) }
     for change in decision.changes { batch.changes.push(model_change(change, cmd.accepted_at)?) }
-    let scope: Option<str> = if cmd.command_name == RECOVERY { .None } else { .Some(cmd.target.clone()) }
-    batch.cancellations = cancellations(engine.db, decision.cancellations, scope)?
+    if !decision.cancellations.is_empty() {
+        let scope: Option<str> = if cmd.command_name == RECOVERY { .None } else { .Some(cmd.target.clone()) }
+        let rows = match move loaded { .Some(actions) => actions, .None => pending(engine.db, move scope)? }
+        batch.cancellations = cancellations(rows, decision.cancellations)?
+    }
     for action in decision.actions {
         if action.thread_id != cmd.target || action.command_id != cmd.command_id { fail .InvalidRecord }
         batch.actions.push(enqueue(action)?)

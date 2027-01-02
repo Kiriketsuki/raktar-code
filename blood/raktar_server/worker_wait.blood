@@ -7,14 +7,25 @@ priv linear struct WaitingWorkers {
     answering: bool,
 }
 
+priv struct FinalPoll {
+    thread: str,
+    messages: Vec<raktar_provider.Observation>,
+}
+
+priv linear struct WorkerSlot {
+    groups: Vec<WaitingWorkers>,
+    exits: Vec<FinalPoll> = [],
+}
+
 // The listener can take the workers during an unrelated write, such as a socket disconnect.
 priv linear struct WorkerWait {
     flag: Switch,
-    held: std.sync.Shared<std.sync.Mutex<Vec<WaitingWorkers>>>,
+    held: std.sync.Shared<std.sync.Mutex<WorkerSlot>>,
 }
 
 priv fn worker_wait() -> WorkerWait {
-    WorkerWait { flag: new_switch(), held: std.sync.Shared.new_mutex(Vec.new_linear<WaitingWorkers>()) }
+    let slot = WorkerSlot { groups: Vec.new_linear<WaitingWorkers>() }
+    WorkerWait { flag: new_switch(), held: std.sync.Shared.new_mutex(move slot) }
 }
 
 priv fn share_wait(wait: WorkerWait) -> WorkerWait {
@@ -33,7 +44,8 @@ priv fn release_wait(move wait: WorkerWait, variables: std.sys.EnvMap) needs { W
     let WorkerWait { flag, held } = move wait
     release_switch(move flag)
     held.release_mutex_with { move leftover =>
-        for group in move leftover {
+        let WorkerSlot { groups, .. } = move leftover
+        for group in move groups {
             std.sys.Stdio.eprintln("The server lost the owner of waiting workers.")
             if !close_waiting(move group, raktar_host.Shutdown.at(0), variables) {
                 std.sys.Stdio.eprintln("The server could not stop the waiting workers.")
@@ -46,18 +58,18 @@ priv fn pause_workers(mut service: Service, answering: bool = false) -> bool {
     // A busy worker can have no approval card and still need its full close window.
     if service.agents.is_empty() { return false }
     service.wait.held.with_mutex { slot =>
-        if !slot.is_empty() { return false }
+        if !slot.groups.is_empty() { return false }
         let group = WaitingWorkers {
             agents: std.mem.take(mut service.agents), keys: std.mem.replace(mut service.keys, new_keys(service.id)),
             records: service.engine.approval_records(), answering,
         }
-        slot.push_linear(move group)
+        slot.groups.push_linear(move group)
         true
     }
 }
 
 priv fn resume_workers(mut service: Service) {
-    let taken = service.wait.held.with_mutex { slot => try slot.pop_linear() }
+    let taken = service.wait.held.with_mutex { slot => try slot.groups.pop_linear() }
     let .Ok(group) = move taken else { return }
     let WaitingWorkers { agents, keys, records, .. } = move group
     records.release()
@@ -79,6 +91,46 @@ priv fn flush_earlier_answers(mut group: WaitingWorkers, force: raktar_host.Dead
     ok
 }
 
+// Take the output before closing the group. Only the backend can commit it against the pending store reply.
+priv fn read_exits(mut agents: Vec<raktar_provider.Agent>, mut keys: Keys, mut exits: Vec<FinalPoll>,
+    force: raktar_host.Deadline) -> bool needs { Workers, std.sys.Env } {
+    let ok = true
+    for agent in mut agents {
+        if force.is_expired() { break }
+        let read: Option<bool> = try agent.read_exited_prompt(mut keys, force)
+        if read.is_none() {
+            std.sys.Stdio.eprintln("The server could not read the last agent reply.")
+            ok = false
+            continue
+        }
+        if read == .Some(true) {
+            let thread = agent.worker.conversation.thread_id.clone()
+            let messages = agent.worker.take_observations()
+            exits.push(FinalPoll { thread, messages })
+        }
+    }
+    ok
+}
+
+priv fn finish_exits(mut service: Service, flag: Switch) -> bool needs { Workers, std.sys.Env } {
+    let state = get_switch(flag)
+    if state.failed || !state.finishing_writes { return true }
+    let .Some(limits) = state.stop else { return false }
+    let exits = service.wait.held.with_mutex { slot => std.mem.take(mut slot.exits) }
+    let ok = read_exits(mut service.agents, mut service.keys, mut exits, limits.force)
+    for result in exits {
+        let .Some(current) = service.attempts.lookup_str(result.thread) else { continue }
+        if !current.started || current.ended { continue }
+        let saved = try apply_observations(mut service, mut current, result.thread, result.messages, true)
+        if saved.is_err() {
+            std.sys.Stdio.eprintln("The server could not save the last agent reply.")
+            ok = false
+        }
+        service.attempts.insert(result.thread.clone(), move current)
+    }
+    ok
+}
+
 priv fn stop_waiting(network: Network) -> bool needs { Workers } {
     let .Some(wait) = network.wait else { return true }
     let ok = true
@@ -86,12 +138,19 @@ priv fn stop_waiting(network: Network) -> bool needs { Workers } {
         let state = get_switch(network.link.flag)
         let .Some(limits) = state.stop else { return ok }
         let taken: Option<WaitingWorkers> = wait.held.with_mutex { slot =>
-            if slot.is_empty() { return .None }
-            if slot[0].answering {
-                if !flush_earlier_answers(mut slot[0], limits.force) { ok = false }
+            if slot.groups.is_empty() { return .None }
+            if slot.groups[0].answering {
+                if !flush_earlier_answers(mut slot.groups[0], limits.force) { ok = false }
                 return .None
             }
-            let .Ok(group) = try slot.pop_linear() else { return .None }
+            let .Ok(group) = try slot.groups.pop_linear() else { return .None }
+            if state.finishing_writes && !state.failed {
+                // The backend can resume as soon as this lock opens. Publish the final poll before it returns.
+                let read = provide { std.sys.Env.Fixed(network.link.variables.clone()) } {
+                    read_exits(mut group.agents, mut group.keys, mut slot.exits, limits.force)
+                }
+                if !read { ok = false }
+            }
             .Some(move group)
         }
         if move taken is .Some(group) { return close_waiting(move group, limits, network.link.variables) && ok }

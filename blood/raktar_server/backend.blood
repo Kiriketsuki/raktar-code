@@ -347,9 +347,10 @@ priv fn operate(move port: raktar_engine.Attachment, move requests: std.sync.Cha
     let result = closed_switch(flag) || serve_requests(mut service, requests, flag)
     if !result { fail_server_switch(flag) }
     let limits = get_switch(flag).stop ?? raktar_host.Shutdown.start()
+    let exits = finish_exits(mut service, flag)
     let saved = finish_approvals(mut service, flag)
     let stopped = stop_service(move service, limits)
-    result && stopped && saved
+    result && stopped && saved && exits
 }
 
 priv fn stop_service(move service: Service, limits: raktar_host.Shutdown) -> bool needs { Workers, std.sys.Env } {

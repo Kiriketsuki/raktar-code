@@ -15,7 +15,7 @@ use raktar_wire::{
 };
 use serde_json::{Value, json};
 
-const VERSION: &str = "0.1.0";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MIGRATION: Option<i64> = Some(1);
 
 fn row(id: &str, title: &str) -> Value {

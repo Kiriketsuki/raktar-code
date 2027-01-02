@@ -253,7 +253,7 @@ fn environment_data(rules: &[(&str, &str)]) -> EnvironmentViewData {
             "environment_identity": "env-1",
             "display_name": "Workstation",
             "platform": {"os": "windows", "architecture": "x86_64"},
-            "server_version": "0.1.0",
+            "server_version": env!("CARGO_PKG_VERSION"),
             "protocol_version": 1
         }),
         server_settings: json!({"display_name": "Workstation"}),

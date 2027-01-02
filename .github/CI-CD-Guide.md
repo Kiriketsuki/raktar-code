@@ -2,7 +2,7 @@
 
 ## Overview
 
-kTemplate uses trunk-based development. Every PR merges into `main` with a squash merge. A person releases with a version tag on `main`. A new repo uses a semver tag `vX.Y.Z`. A repo that already had calendar versions keeps them with a calver tag `vYY.MAJOR.MINOR.PATCH` (see [Version scheme](#version-scheme)). No merge changes a version, and no file holds the version. The tag is the only version record.
+kTemplate uses trunk-based development. Every PR merges into `main` with a squash merge. A person releases with a version tag on `main`. A new repo uses a semver tag `vX.Y.Z`. A repo that already had calendar versions keeps them with a calver tag `vYY.MAJOR.MINOR.PATCH` (see [Version scheme](#version-scheme)). In this repo, the workspace version in `Cargo.toml` matches the release tag, and the release PR sets it.
 
 CI comes in modules. Each module is one thin caller in `.github/workflows/`. The caller calls a reusable workflow (`workflow_call`) in kTemplate. A module that is off has no file, so it starts no run and spends no runner minutes.
 

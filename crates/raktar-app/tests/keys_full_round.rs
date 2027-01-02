@@ -153,7 +153,7 @@ fn build_environment(with_modes: bool, vars: Vec<LocalAgentVariable>) -> Environ
     if with_modes {
         record["permission_modes"] = json!(["ask_first", "accept_edits", "unrestricted"]);
     }
-    let profile = json!({"environment_identity": ENV_ID, "display_name": "Workstation", "platform": {"os": "windows", "architecture": "x86_64"}, "server_version": "0.1.0", "protocol_version": 1});
+    let profile = json!({"environment_identity": ENV_ID, "display_name": "Workstation", "platform": {"os": "windows", "architecture": "x86_64"}, "server_version": env!("CARGO_PKG_VERSION"), "protocol_version": 1});
     let settings = LocalAgentSettings {
         provider_id: "local-acp".to_string(),
         enabled: true,

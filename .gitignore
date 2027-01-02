@@ -22,7 +22,6 @@ Thumbs.db
 *~
 
 # Local agent / worktree scratch
-.t3/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal

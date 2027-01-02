@@ -9,7 +9,7 @@ priv struct SilentPeer {
 }
 
 @derive(Copy, Eq, Show)
-priv enum CloseReceipt { NoWait, AllLive, Missing(u64), Exited(u64), Late, InvalidLog, IoFailure }
+priv enum CloseReceipt { NoWait, AllLive, Missing(u64), Exited(u64), Late, InvalidLog, InvalidRequest, IoFailure }
 
 priv fn start_silent_peer(folder: str, session: str, mut agent: Agent, mut ports: TestPorts) -> SilentPeer
     needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, NotFound, ProviderError }
@@ -73,7 +73,8 @@ priv layer FirstCloseWait(move peers: Vec<SilentPeer>, until: raktar_host.Deadli
         if receipt.with_mutex({ mut state => state == .NoWait }) {
             let result = live_receipts(peers, until) catch {
                 std.sys.IoError { .. } => CloseReceipt.IoFailure,
-                _ => CloseReceipt.InvalidLog,
+                std.Malformed { .. } | std.json.Bad { .. } => CloseReceipt.InvalidLog,
+                std.NotFound { .. } => CloseReceipt.InvalidRequest,
             }
             receipt.with_mutex({ mut state => state = result })
         }

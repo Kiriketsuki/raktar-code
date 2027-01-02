@@ -175,12 +175,10 @@ pub fn Client.take_change(mut client: Client, timeout_ns: u64 = 0) -> Option<Res
 pub fn Client.take_management(mut client: Client, timeout_ns: u64 = 0) -> Option<Result<ManagementOutcome, Failure>> {
     if !client.changing { return .None }
     let reply = client.changes.recv_timeout(timeout_ns)
-    client.changing = reply is .Err(.Timeout)
-    match move reply {
-        .Ok(result) => .Some(move result),
-        .Err(.Closed) => .Some(.Err(.Cancelled)),
-        .Err(.Timeout) => .None,
-    }
+    if reply is .Err(.Timeout) { return .None }
+    client.changing = false
+    let .Ok(result) = reply else { return .Some(.Err(.Cancelled)) }
+    .Some(result.clone())
 }
 
 /// The worker completes an accepted change and joins its network threads outside the event loop.

@@ -9,6 +9,30 @@ pub fn Supervisor.desktop_creation_parked(client: Supervisor, ticket: u64) -> bo
         job.retries == 1 && job.until == 0 })
 }
 
+// Run the real login through Own session. Intercept only the replay before the HTTP worker starts.
+pub fn Driver.desktop_block_replay(mut driver: Driver, ticket: u64, environment: str)
+    needs { raktar_crypto.Crypto,
+        std.sys.Net, raktar_transport.Tls, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.sys.TlsRoots,
+        http.HostLookup, raktar_device.SecureBackend, std.sys.Fs } fails { Failure } {
+    assert driver.supervisor.desktop_creation_parked(ticket)
+    await_work(mut driver, .Own)?
+    let deadline = peer_deadline()
+    while has_job(driver.supervisor, .Own) {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail .Timeout }
+        let .Ok(notice) = driver.results.recv_timeout(deadline - now) else { fail .Timeout }
+        deliver(mut driver, notice, current_time())
+    }
+    assert driver.supervisor.environment_id() == .Some(environment.clone())
+    let now = current_time()
+    let job = ready_job(mut driver.supervisor, now) ?? fail Failure.InvalidRequest
+    assert job.name == CREATE_NAME && job.request.timeout_ms == 0
+    assert driver.supervisor.jobs.any({ row => row.id == job.id && row.work == .Call(ticket) && row.retries == 1 })
+    failed_job(mut driver.supervisor, job.id, .Network, now)
+    assert driver.supervisor.results.any({ row => row.ticket == ticket && row.result is .Failed(error) &&
+        error.interrupted_create && error.reason == .Network })
+}
+
 // Hold the HTTP job while the real supervisor processes subscriptions and Pause.
 pub fn DesktopFixture.hold_creation(mut peer: DesktopFixture, now: Time)
     needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {

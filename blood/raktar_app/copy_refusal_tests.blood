@@ -1,0 +1,47 @@
+namespace raktar_app
+
+priv fn refuse_message_copy(text: str, reason: str, assistant: bool)
+    needs { InputFixture } fails { std.json.Bad, std.NotFound } {
+    let app = fixture()
+    open_thread(mut app)?
+    add_conversation(mut app)?
+    let src = app.thread.clone() ?? fail std.NotFound {}
+    let index = if assistant { 1u64 } else { 0u64 }
+    src.timeline.items[index].body.text = .Some(text.clone())
+    app.thread = .Some(move src)
+    reconcile(mut app)
+    let scene = test_scene(1440.0, 950.0)
+    defer scene.close()
+    paint(mut scene, mut app)
+    let row = for item in app.timeline.rows {
+        if item.copy == .Some(text.clone()) { break requests_root().child(item.id) }
+    } else { fail std.NotFound {} }
+    let body = scene.rect_of(row.child("body")) ?? fail std.NotFound {}
+    input(mut scene, mut app, .Move { x: body.x + 5.0, y: body.y + 5.0 })
+    click_action(mut scene, mut app, row.child("actions").child("copy"))
+    assert app.clipboard.len() == 1 && app.clipboard[0] is .Write { target: .Message { .. }, text: original, .. } &&
+        original == text
+    let surface = ui.Window.headless(.Light)
+    assert !surface.is_open()
+    copy_actions(mut app, surface)
+    paint(mut scene, mut app)
+    assert app.clipboard.is_empty() && app.timeline.copy_mark.is_none() && !has_label(scene, row, "Copied")
+    let cards = app.settings.notices()
+    assert cards.len() == 1 && cards[0].message.contains(reason) && cards[0].copy == .Reason(reason.clone())
+    let card = notices_root().child(cards[0].id)
+    assert scene.rect_of(card).is_some()
+    click_action(mut scene, mut app, card.child("actions").child("copy"))
+    assert app.clipboard.any({ action => action is .Write { text: detail, .. } && detail == reason })
+}
+
+test "Copy on a person message explains why the shell rejected text with a null character" {
+    provide { InputFixture } {
+        refuse_message_copy("Before\0after", "The text contains a null character.", false)?
+    }
+}
+
+test "Copy on the last answer reports a refused clipboard write and never displays success" {
+    provide { InputFixture } {
+        refuse_message_copy("Read **this**", "The system refused the clipboard write.", true)?
+    }
+}

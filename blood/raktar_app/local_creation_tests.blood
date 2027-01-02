@@ -1,0 +1,91 @@
+namespace raktar_app
+
+priv fn restarted_catalog(app: Desktop, created: bool) -> Snapshot fails { std.json.Bad } {
+    let rows = later_catalog(12)?
+    rows.threads[0].thread.status = .Idle
+    if !created {
+        rows.threads.swap(0, 1)
+        rows.threads.truncate(1)
+    }
+    Snapshot { machine: app.page.catalogs[0].environment.clone(), catalog: .Some(rows), live: true }
+}
+
+test "a blocked local repeat waits for the new catalog even if the last catalog was live" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        start_first(mut app)?
+        let sent = app.outgoing[0].clone()
+        app.outgoing = []
+        let scene = test_scene()
+        defer scene.close()
+        type_message(mut scene, mut app, "Begin")
+        restart_events(mut app)
+        assert sent.key.generation != app.connection
+        assert complete(mut app, sent.key, .CreateInterrupted)
+        assert promotion(app, thread_key()) is .Some(first) && first.message_id == "user" && first.text == "Begin"
+        assert app.editor.text() == "Begin" && app.settings.notices().is_empty()
+        assert !app.outgoing.any({ job => job.intent is .Promote { .. } })
+        let live = restarted_catalog(app, true)?
+        observe(mut app, live)
+        reconcile(mut app)
+        assert selected_thread(app) == .Some(thread_key()) && app.editor.book.drafts.is_empty()
+        assert app.editor.text() == "Begin" && app.settings.notices().is_empty()
+        assert !complete(mut app, sent.key, .Lost)
+    }
+}
+
+test "a live creation and a blocked local repeat in one turn keep the later visit" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        start_first(mut app)?
+        let sent = app.outgoing[0].key
+        app.outgoing = []
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        type_message(mut scene, mut app, "After")
+        paint(mut scene, mut app)
+        let _ = new_from_header(mut scene, mut app)?
+        type_message(mut scene, mut app, "Continue here")
+        let route = app.page.history.current()
+        assert route is .Draft(id) && id != "first"
+        restart_events(mut app)
+        let generation = app.connection
+        let batch = Batch { catalog: [restarted_catalog(app, true)?], results: [.{ key: sent, result: .CreateInterrupted }] }
+        apply_batch(mut app, move batch, generation)
+        assert app.page.history.current() == route && app.editor.text() == "Continue here"
+        assert !app.editor.book.drafts.any({ row => row.draft_id == "first" })
+        assert app.editor.book.texts.any({ row => row.key == thread_key() && row.text == "After" })
+        assert app.settings.notices().is_empty()
+    }
+}
+
+test "a live absence after a blocked local replay restores the original only after confirmation" {
+    let app = fixture()
+    start_first(mut app)?
+    let key = app.outgoing[0].key
+    app.outgoing = []
+    restart_events(mut app)
+    assert complete(mut app, key, .CreateInterrupted)
+    assert promotion(app, thread_key()).is_some() && app.editor.text().is_empty()
+    let live = restarted_catalog(app, false)?
+    observe(mut app, live)
+    reconcile(mut app)
+    assert app.editor.book.drafts.len() == 1 && app.editor.book.drafts[0].phase == .Saved
+    assert app.editor.text() == "Begin" && app.editor.early().is_none()
+    assert !app.outgoing.any({ job => job.intent is .Promote { .. } })
+}
+
+test "an interrupted creation from the old identity cannot enter a replacement local environment" {
+    let app = fixture()
+    start_first(mut app)?
+    let key = app.outgoing[0].key
+    restart_events(mut app)
+    let next = restarted_catalog(app, true)?
+    next.machine.environment_id = "next"
+    let generation = app.connection
+    let batch = Batch { removed: ["local"], catalog: [next], results: [.{ key, result: .CreateInterrupted }] }
+    apply_batch(mut app, move batch, generation)
+    assert app.editor.book.drafts.is_empty() && app.editor.book.texts.is_empty()
+    assert app.settings.notices().is_empty() && selected_thread(app).is_none()
+    assert !complete(mut app, key, .CreateInterrupted)
+}

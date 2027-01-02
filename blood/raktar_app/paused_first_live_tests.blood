@@ -1,12 +1,15 @@
 namespace raktar_app
 
 // Finish every earlier pump before the single turn that dispatches Create.
-priv fn drain_before_creation(mut client: raktar_client.Client) needs { ActionHost } fails { raktar_client.Failure } {
+priv fn drain_before_creation(mut client: raktar_client.Client, local: bool = false)
+    needs { ActionHost } fails { raktar_client.Failure } {
     let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
     while std.sys.Clock.now() < deadline {
         match try client.manage(.Reload) {
             .Ok(()) => {
-                assert client.take_change(TEST_TIMEOUT_NS) is .Some(.Ok(_))
+                // Local clients have no saved entry. The reply still follows all pending pumps.
+                if local { assert client.take_change(TEST_TIMEOUT_NS) is .Some(.Err(.InvalidRequest)) }
+                else { assert client.take_change(TEST_TIMEOUT_NS) is .Some(.Ok(_)) }
                 return
             },
             .Err(.WindowFull) => std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS }),
@@ -31,7 +34,8 @@ priv fn dispatch_live_first(mut desk: LiveDesk, env: str, edit: str)
     } else { fail raktar_client.Failure.InvalidRequest }
     let first = desk.app.editor.early() ?? fail raktar_client.Failure.InvalidRequest
     if !edit.is_empty() { type_message(mut scene, mut desk.app, edit) }
-    drain_before_creation(mut desk.pool.peers[0].client)?
+    let local = desk.pool.peers[0].link.local
+    drain_before_creation(mut desk.pool.peers[0].client, local)?
     live_step(mut desk)
     assert desk.pool.peers[0].link.waiting.any({ item => item.key == key })
     (draft.clone(), first, key)

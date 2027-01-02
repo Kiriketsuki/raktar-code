@@ -1,0 +1,94 @@
+namespace raktar_app
+
+priv fn end_local_creation(mut desk: LiveDesk, key: raktar_shell.EventKey)
+    -> u64 needs { ActionHost } fails { raktar_client.Failure } {
+    assert key.generation != 0 && key.generation == desk.app.connection
+    let ticket = for item in desk.pool.peers[0].link.waiting {
+        if item.key == key { break item.ticket }
+    } else { fail raktar_client.Failure.InvalidRequest }
+    desk.pool.peers[0].link.ended = true
+    shell_event(mut desk.app, .Ended { retry_ms: 500, notify: false })
+    live_step(mut desk)
+    drain_before_creation(mut desk.pool.peers[0].client, true)?
+    let parked = desk.pool.peers[0].client.access().with_mutex { mut driver =>
+        driver.supervisor.desktop_creation_parked(ticket)
+    }
+    assert parked && !desk.app.page.catalogs[0].live
+    ticket
+}
+
+priv fn block_local_replay(mut desk: LiveDesk, session: raktar_shell.LocalSession, ticket: u64,
+    key: raktar_shell.EventKey, first: raktar_view.PendingText) needs { ActionHost } fails { raktar_client.Failure } {
+    assert session.host == "127.0.0.1"
+    desk.pool.peers[0].link.login = .Some(session.clone())
+    shell_event(mut desk.app, .Ready { version: 1 })
+    live_step(mut desk)
+    assert key.generation != desk.app.connection
+    let result = desk.pool.peers[0].client.access().with_mutex { mut driver =>
+        try driver.desktop_block_replay(ticket, first.key.environment_id)
+    }
+    if result is .Err(error) { fail error }
+    let batch = action_pulse(mut desk)
+    assert batch.receipts.is_empty() && !batch.catalog.any({ row => row.live })
+    assert batch.results.any({ row => row.key == key && row.result is .CreateInterrupted })
+    deliver_action(mut desk, move batch)
+    assert !desk.app.page.catalogs[0].live && desk.pool.peers[0].link.waiting.is_empty()
+    assert promotion(desk.app, first.key) == .Some(first.clone()) && desk.app.settings.notices().is_empty()
+}
+
+priv fn confirm_local_creation(mut desk: LiveDesk, draft: str, first: raktar_view.PendingText)
+    needs { ActionHost } {
+    let scene = test_scene(1440.0, 950.0)
+    defer scene.close()
+    paint(mut scene, mut desk.app)
+    assert desk.app.page.history.current() == .Draft(draft.clone()) && desk.app.editor.text().is_empty()
+    assert desk.app.editor.book.drafts.any({ row => row.draft_id == draft && row.phase is .Promoting { .. } })
+    assert paused_record(desk.pool.store, draft, first, "")
+    assert wait_live(mut desk, |a| a.page.catalogs[0].live && received_count(a, "First message") == 1 &&
+        a.pending.is_empty() && a.edits.is_empty())
+    paint(mut scene, mut desk.app)
+    assert selected_thread(desk.app) == .Some(first.key.clone()) && current_screen(desk.app) is .Thread
+    assert desk.app.thread is .Some(view) && view.timeline.items.any({ row =>
+        row.body.role == .Some(.User) && row.body.message_id == .Some(first.message_id.clone())
+    })
+    assert !desk.app.editor.book.drafts.any({ row => row.draft_id == draft })
+    assert desk.app.editor.text().is_empty() && desk.app.settings.notices().is_empty()
+    let saved = desk.pool.store.load_drafts(first.key.environment_id)
+    assert saved.find(draft).is_none() && saved.composer_text(first.key.thread_id).is_none()
+    assert saved.first_copies is .Some(copies) && copies.is_empty()
+}
+
+@timeout(secs: 160)
+test "an independent desktop sees one local send before restart and a controlled replay startup failure" {
+    provide { ActionFixture } {
+        let home = std.test.TempDir.with_prefix("local-create-home")?
+        defer home.close_quiet()
+        let project = std.test.TempDir.with_prefix("local-create-project")?
+        defer project.close_quiet()
+        let guest = std.test.TempDir.with_prefix("local-create-observer")?
+        defer guest.close_quiet()
+        let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+        let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+        defer finish_test_log(move log)
+        let server = action_server(home.path())?
+        defer server.dispose()?
+        let session = launch_action(mut server, mut log.writer)?
+        let desk = connect_live(home.path(), session, "local-sender")
+        defer release_live(move desk)
+        flow_project(mut desk, project.path(), peer, "basic")
+        create_idle(mut desk, "earlier")
+        let reader = join_live(mut desk, guest.path(), session.port, "local-observer")?
+        defer release_live(move reader)
+        let env = desk.app.access_data.local.environment_id.clone()
+        let (draft, first, key) = dispatch_live_first(mut desk, env, "")?
+        verify_remote_commit(mut reader, mut desk, first, key)?
+        assert server.shutdown(mut log.writer)? is .Stopped
+        let ticket = end_local_creation(mut desk, key)?
+        let next = action_server(home.path())?
+        defer next.dispose()?
+        let restarted = launch_action(mut next, mut log.writer)?
+        block_local_replay(mut desk, restarted, ticket, key, first)?
+        confirm_local_creation(mut desk, draft, first)
+        assert next.shutdown(mut log.writer)? is .Stopped
+    }
+}

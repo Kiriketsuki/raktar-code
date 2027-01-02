@@ -299,3 +299,15 @@ pub fn safe_text(text: str, omitted_units: u64 = 0) -> SafeText {
     let work = SafeTextWork {}
     safe_text_measured(text, mut work, omitted_units)
 }
+
+pub fn approval_reason(text: str) -> SafeText {
+    let work = SafeTextWork {}
+    let at = 0u64
+    while at < text.len() {
+        let step = classify_at(text, at, mut work)
+        // A carriage return has a visible name even when it is the whole reason.
+        if step.escape || !std.text.is_whitespace(std.text.Char(step.scalar)) { return safe_text(text) }
+        at += step.len
+    }
+    SafeText {}
+}

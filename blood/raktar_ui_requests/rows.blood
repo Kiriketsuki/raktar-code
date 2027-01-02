@@ -112,7 +112,7 @@ priv fn cached_reason(mut formats: u64, raw: str, rows: Vec<RequestRow>, prev_at
             return (old.reason.clone(), old.reason_layout.clone())
         }
     }
-    let safe = raktar_view.safe_text(raw)
+    let safe = raktar_view.approval_reason(raw)
     if safe.spans.is_empty() { return (move safe, TextLayout {}) }
     formats += 1
     let layout = build_layout(safe)

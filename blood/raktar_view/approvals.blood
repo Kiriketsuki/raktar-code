@@ -75,7 +75,7 @@ pub fn approval_card(input: ApprovalInput, machine: Environment) -> ApprovalCard
     ApprovalCard {
         request_id: input.request.request_id.clone(), kind: input.request.kind,
         detail: safe_text(card_detail(input), omitted_path_units(input.body)),
-        reason: safe_text(input.body.reason.clone() ?? ""),
+        reason: approval_reason(input.body.reason.clone() ?? ""),
         paths_unknown: input.body.paths_unknown, actions: card_actions(input, machine),
     }
 }

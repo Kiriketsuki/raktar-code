@@ -214,7 +214,7 @@ test "leader_exit_ends_child_when_handle_closes" {
         assert grandchild != leader
         assert leader_gone
         assert child_before_close is .Alive
-        if status is .Err(error) { fail error }
+        if status is .Err(error) { fail error.clone() }
         assert status is .Ok(.Code { code: 7u8 })
         assert grandchild_gone
     }

@@ -83,4 +83,5 @@ pub(crate) struct TurnRuntime {
     pub stop_requested: bool,
     pub pending_events: VecDeque<TurnEvent>,
     pub prompt_received: bool,
+    pub cancelled_wait: Option<crate::timeout::Delay>,
 }

@@ -16,7 +16,7 @@ use crate::approval::{ApprovalDecision, AutomaticAnswer};
 use crate::connection::AcpConnection;
 use crate::error::{AcpError, from_protocol_error};
 use crate::session::SessionSetupData;
-use crate::timeout::{WaitError, run_with_timeout};
+use crate::timeout::{Delay, WaitError, run_with_timeout};
 use crate::turn::{TurnEnd, TurnEvent, TurnRequest, TurnRuntime, TurnSignal, TurnStatus};
 use crate::turn_setup::{ModeSelection, SetupPlan, is_copilot_cli, plan_turn_setup};
 
@@ -87,6 +87,7 @@ impl AcpConnection {
             stop_requested: false,
             pending_events: Default::default(),
             prompt_received: false,
+            cancelled_wait: None,
         });
         Ok(())
     }
@@ -100,8 +101,12 @@ impl AcpConnection {
             if self.turn.is_none() {
                 return Err(AcpError::NoActiveTurn);
             }
+            if self.has_cancelled_wait() {
+                self.poll_cancelled_wait().await;
+                continue;
+            }
             let signal = self.receive_signal().await?;
-            self.process_signal(signal).await?;
+            self.process_signal(signal)?;
         }
     }
 
@@ -137,6 +142,9 @@ impl AcpConnection {
         let session_id = self.session_id.clone().ok_or(AcpError::NoActiveTurn)?;
         if let Some(turn) = self.turn.as_mut() {
             turn.stop_requested = true;
+        }
+        if let Some(result) = self.finish_cancelled_wait_on_stop(session_id.clone()) {
+            return result;
         }
         let notification_result = self
             .cx
@@ -268,7 +276,7 @@ impl AcpConnection {
         }
     }
 
-    async fn process_signal(&mut self, signal: TurnSignal) -> Result<(), AcpError> {
+    fn process_signal(&mut self, signal: TurnSignal) -> Result<(), AcpError> {
         match signal {
             TurnSignal::Update {
                 notification,
@@ -295,7 +303,7 @@ impl AcpConnection {
                 }
                 self.push_event(TurnEvent::ApprovalRequest(request));
             }
-            TurnSignal::PromptResponse(Ok(response)) => self.finish_prompt_ok(response).await?,
+            TurnSignal::PromptResponse(Ok(response)) => self.finish_prompt_ok(response)?,
             TurnSignal::PromptResponse(Err(error)) => self.finish_prompt_error(&error),
             TurnSignal::TransportClosed => self.finish_transport_closed(),
         }
@@ -326,55 +334,106 @@ impl AcpConnection {
         }
     }
 
-    async fn finish_prompt_ok(&mut self, response: PromptResponse) -> Result<(), AcpError> {
-        let outcome = match response.stop_reason {
-            StopReason::EndTurn => Ok((TurnStatus::Completed, None)),
-            StopReason::MaxTokens => Ok((
+    fn finish_prompt_ok(&mut self, response: PromptResponse) -> Result<(), AcpError> {
+        let (status, error) = match response.stop_reason {
+            StopReason::EndTurn => (TurnStatus::Completed, None),
+            StopReason::MaxTokens => (
                 TurnStatus::Failed,
                 Some((TAG_MAX_TOKENS, MSG_MAX_TOKENS.to_owned())),
-            )),
-            StopReason::MaxTurnRequests => Ok((
+            ),
+            StopReason::MaxTurnRequests => (
                 TurnStatus::Failed,
                 Some((TAG_MAX_TURN_REQUESTS, MSG_MAX_TURN_REQUESTS.to_owned())),
-            )),
-            StopReason::Refusal => Ok((
+            ),
+            StopReason::Refusal => (
                 TurnStatus::Failed,
                 Some((TAG_REFUSAL, MSG_REFUSAL.to_owned())),
-            )),
-            StopReason::Cancelled => self.cancelled_outcome().await,
-            _ => Ok((
+            ),
+            StopReason::Cancelled => return self.start_cancelled_outcome(),
+            _ => (
                 TurnStatus::Failed,
                 Some((TAG_UNKNOWN_STOP, MSG_UNKNOWN_STOP.to_owned())),
-            )),
+            ),
         };
-        let (status, error) = outcome?;
         self.finish_turn(status, error, None);
         Ok(())
     }
 
-    async fn cancelled_outcome(
-        &self,
-    ) -> Result<(TurnStatus, Option<(&'static str, String)>), AcpError> {
+    fn start_cancelled_outcome(&mut self) -> Result<(), AcpError> {
         if self.turn.as_ref().is_some_and(|turn| turn.stop_requested) {
-            return Ok((TurnStatus::Interrupted, None));
+            self.finish_turn(TurnStatus::Interrupted, None, None);
+            return Ok(());
         }
-        if self.wait_for_cancelled_exit().await? {
-            return Ok((
-                TurnStatus::Failed,
-                Some((TAG_TRANSPORT_CLOSED, MSG_TRANSPORT_CLOSED.to_owned())),
-            ));
+        let delay =
+            Delay::start(self.options.cancelled_stop_wait).map_err(|_| AcpError::Internal)?;
+        if let Some(turn) = self.turn.as_mut() {
+            turn.cancelled_wait = Some(delay);
         }
-        Ok((TurnStatus::Cancelled, None))
+        Ok(())
     }
 
-    async fn wait_for_cancelled_exit(&self) -> Result<bool, AcpError> {
-        let limit = self.options.cancelled_stop_wait;
-        let terminated = self.cx.terminated();
-        match run_with_timeout(limit, terminated).await {
-            Ok(_) => Ok(true),
-            Err(WaitError::Elapsed) => Ok(false),
-            Err(WaitError::TimerSpawnFailed) => Err(AcpError::Internal),
+    fn has_cancelled_wait(&self) -> bool {
+        self.turn
+            .as_ref()
+            .is_some_and(|turn| turn.cancelled_wait.is_some())
+    }
+
+    async fn poll_cancelled_wait(&mut self) {
+        let closed = {
+            let AcpConnection { turn, cx, .. } = self;
+            let Some(turn) = turn.as_mut() else {
+                return;
+            };
+            let Some(delay) = turn.cancelled_wait.as_mut() else {
+                return;
+            };
+            let terminated = cx.terminated();
+            futures::pin_mut!(terminated);
+            matches!(
+                futures::future::select(terminated, delay).await,
+                Either::Left((_, _))
+            )
+        };
+        if let Some(turn) = self.turn.as_mut() {
+            turn.cancelled_wait = None;
         }
+        if closed {
+            self.finish_transport_closed();
+        } else {
+            self.finish_turn(TurnStatus::Cancelled, None, None);
+        }
+    }
+
+    fn finish_cancelled_wait_on_stop(
+        &mut self,
+        session_id: SessionId,
+    ) -> Option<Result<(), AcpError>> {
+        let had_wait = self
+            .turn
+            .as_mut()
+            .and_then(|turn| turn.cancelled_wait.take())
+            .is_some();
+        if !had_wait {
+            return None;
+        }
+        if self.is_transport_closed() {
+            self.finish_transport_closed();
+            return Some(Err(AcpError::TransportClosed));
+        }
+        let notification_result = self
+            .cx
+            .send_notification(CancelNotification::new(session_id))
+            .map_err(|error| from_protocol_error(&error, &self.auth_methods));
+        let cancel_result = self.shared.cancel_pending();
+        if let Err(error) = cancel_result.and(notification_result) {
+            if self.is_transport_closed() || error == AcpError::TransportClosed {
+                self.finish_transport_closed();
+                return Some(Err(AcpError::TransportClosed));
+            }
+            return Some(Err(error));
+        }
+        self.finish_turn(TurnStatus::Interrupted, None, None);
+        Some(Ok(()))
     }
 
     fn finish_prompt_error(&mut self, error: &SdkError) {
@@ -433,7 +492,7 @@ impl AcpConnection {
             let signal = self.receive_signal().await?;
             let prompt = matches!(signal, TurnSignal::PromptResponse(_));
             let transport = matches!(signal, TurnSignal::TransportClosed);
-            self.process_signal(signal).await?;
+            self.process_signal(signal)?;
             if prompt {
                 return Ok(());
             }

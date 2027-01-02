@@ -168,7 +168,8 @@ priv fn agent_end_of_pipe<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
 priv fn agent_read<P: ?Discard + Ports>(mut agent: Agent, ns: u64, mut ports: P) -> bool
     needs { ProviderHost } fails { ProviderError, std.sys.IoError }
 {
-    let frame = agent.children[0].read_stdout_within(ns) catch {
+    let active = agent.worker.phase is .Prompt | .Grace
+    let frame = agent.children[0].read_stdout_within(ns, active) catch {
         raktar_host.HostError.LineTooLong => {
             worker_lost(mut agent.worker, .LineLimit, Time.now(), mut ports)?
             return false
@@ -255,7 +256,7 @@ pub fn Agent.poll<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports
 }
 
 pub fn Agent.poll_interruptible<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports: P,
-    stopping: () -> bool) needs { ProviderHost } fails { ProviderError, std.sys.IoError }
+    stopping: () -> bool, publish_first: bool = false) needs { ProviderHost } fails { ProviderError, std.sys.IoError }
 {
     if agent.worker.phase == .Launch { agent.launch(mut ports, stopping)? }
     if stopping() { return }
@@ -269,5 +270,7 @@ pub fn Agent.poll_interruptible<P: ?Discard + Ports>(mut agent: Agent, wait_ns: 
     if !agent.worker.busy() && !agent.worker.attached && agent.worker.lease.is_some() {
         worker_release(mut agent.worker, .Abandoned, mut ports)
     }
+    // Give the server the turn outcome before the ordinary process group wait. The next poll or stop still owns the child.
+    if publish_first && agent.worker.observations.any({ event => event is .Turn(turn) && turn.status != .Running }) { return }
     if !agent.worker.connected && !agent.children.is_empty() { let _ = agent_reap_interruptible(mut agent, stopping)? }
 }

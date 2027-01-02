@@ -94,7 +94,7 @@ priv fn read_budget(child: Child, request: Deadline) -> u64 needs { std.sys.Cloc
     std.num.min(POLL_NS, request.earlier(run).earlier(drain).remaining_ns())
 }
 
-priv fn next_frame(mut child: Child, timeout_ns: u64, control: bool) -> Frame
+priv fn next_frame(mut child: Child, timeout_ns: u64, control: bool, leader_only: bool) -> Frame
     needs { ProcessHost, std.sys.Clock }
     fails { std.sys.IoError, HostError }
 {
@@ -102,7 +102,7 @@ priv fn next_frame(mut child: Child, timeout_ns: u64, control: bool) -> Frame
     child.lines.limit = if control { CONTROL_LIMIT } else { AGENT_LIMIT }
     let polled = false
     loop {
-        let _ = child.try_wait()?
+        let exited = child.try_wait()?.is_some()
         if take_line(mut child.lines)? is .Some(line) {
             if control { validate_object(line)? }
             break .Message(line)
@@ -110,6 +110,13 @@ priv fn next_frame(mut child: Child, timeout_ns: u64, control: bool) -> Frame
         if child.drain is .Some(end) && end.is_expired() { child.stdout_closed = true }
         let progress = child.drain_stderr()?
         if child.stdout_closed { break finish_lines(mut child.lines, control)? }
+        // Once the leader exits, its last complete lines are already in the buffer or the pipe.
+        // A descendant can keep the descriptor open without writing anything.
+        if exited && leader_only {
+            if fill_stdout(mut child, 0)? { continue }
+            child.stdout_closed = true
+            break finish_lines(mut child.lines, control)?
+        }
         if polled && request.is_expired() { break .Timeout }
         let budget = if progress { 0u64 } else { read_budget(child, request) }
         let _ = fill_stdout(mut child, budget)?
@@ -117,16 +124,16 @@ priv fn next_frame(mut child: Child, timeout_ns: u64, control: bool) -> Frame
     }
 }
 
-pub fn Child.read_stdout_within(mut child: Child, timeout_ns: u64) -> Frame
+pub fn Child.read_stdout_within(mut child: Child, timeout_ns: u64, leader_only: bool = false) -> Frame
     needs { ProcessHost, std.sys.Clock }
     fails { std.sys.IoError, HostError }
 {
-    next_frame(mut child, timeout_ns, false)?
+    next_frame(mut child, timeout_ns, false, leader_only)?
 }
 
 pub fn Child.read_control_within(mut child: Child, timeout_ns: u64) -> Frame
     needs { ProcessHost, std.sys.Clock }
     fails { std.sys.IoError, HostError }
 {
-    next_frame(mut child, timeout_ns, true)?
+    next_frame(mut child, timeout_ns, true, false)?
 }

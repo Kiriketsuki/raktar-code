@@ -142,7 +142,10 @@ pub fn Agent.settings<P: ?Discard + Ports>(mut agent: Agent, next: Provider, mut
 {
     if agent.worker.phase == .Closed || !agent.worker.provider.changed(next) { return }
     let starting = agent.worker.busy() && agent.worker.turn.is_none() && agent.worker.starts < MAX_STARTS
-    if starting {
+    // Close finishes a partial line. A settings change must not send that prompt again.
+    let partial = agent.worker.phase == .Prompt && worker_session_call_index(agent.worker) is .Some(i) &&
+        agent.worker.outbound[i].sent != 0
+    if starting && !partial {
         let input = agent.worker.input.clone()
         let count = agent.worker.starts
         agent.worker.input = .None

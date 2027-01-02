@@ -18,18 +18,11 @@ priv fn Worker.set_option(mut worker: Worker, phase: Phase, key: str, value: str
 
 priv fn worker_setup(mut worker: Worker, now: Time) fails { ProviderError } {
     let setup = worker.requested()?
-    let resend = raktar_provider_acp.is_copilot(provider_program(worker.provider))
-    let change = session_model(worker.session, setup.model, resend)
-    if change is .Missing {
-        worker_model_failure(mut worker, now)?
-        return
-    }
-    if worker.last_setup is .Some(old) {
-        if old == setup { return worker.prompt(now)? }
-    }
+    if worker.last_setup is .Some(old) && old == setup { return worker.prompt()? }
     worker.last_setup = .None
-    match change {
-        .Keep => worker.setup_mode(now)?,
+    let resend = raktar_provider_acp.is_copilot(provider_program(worker.provider))
+    match session_model(worker.session, setup.model, resend) {
+        .Keep => worker.setup_mode()?,
         .Set { id, value } => worker.set_option(.SetModel, id, value)?,
         .Native { value } => {
             let id = worker_next_id(mut worker)?
@@ -38,14 +31,18 @@ priv fn worker_setup(mut worker: Worker, now: Time) fails { ProviderError } {
             worker.target = value.clone()
             worker_issue(mut worker, .SetModel, move id, move line)
         },
-        .Missing => worker_model_failure(mut worker, now)?,
+        .Missing => {
+            // The pipe can already hold an offer that the worker has not read yet.
+            if worker.phase == .CheckModel { return worker_model_failure(mut worker, now)? }
+            worker.phase = .CheckModel
+        },
     }
 }
 
-priv fn Worker.setup_mode(mut worker: Worker, now: Time) fails { ProviderError } {
+priv fn Worker.setup_mode(mut worker: Worker) fails { ProviderError } {
     let setup = worker.requested()?
     match session_mode(mut worker.session, setup.style) {
-        .Keep => worker.prompt(now)?,
+        .Keep => worker.prompt()?,
         .Config { id, value } => worker.set_option(.SetMode, id, value)?,
         .Native { value } => {
             let id = worker_next_id(mut worker)?
@@ -77,10 +74,10 @@ priv fn worker_setup_result(mut worker: Worker, raw: str, now: Time) fails { Pro
         worker.session.options = reply.config_options.clone()
     }
     worker_update_report(mut worker)
-    if model { worker.setup_mode(now)? } else { worker.prompt(now)? }
+    if model { worker.setup_mode()? } else { worker.prompt()? }
 }
 
-priv fn Worker.prompt(mut worker: Worker, now: Time) fails { ProviderError } {
+priv fn Worker.prompt(mut worker: Worker) fails { ProviderError } {
     let .Some(input) = worker.input else { fail ProviderError.InvalidTurn }
     let blocks = [raktar_provider_acp.PromptBlock.Text { text: input.message.text.clone() }]
     let id = worker_next_id(mut worker)?
@@ -88,9 +85,28 @@ priv fn Worker.prompt(mut worker: Worker, now: Time) fails { ProviderError } {
     worker.last_setup = .Some(worker.requested()?)
     // A stop before the mode reply must leave the saved mode available for the next setup.
     if input.work_style == .NormalWork { worker.session.previous = .None }
-    worker.early_failure = false
     worker_issue(mut worker, .Prompt, move id, move line)
-    worker.conversation.status = .Active
-    worker_publish(mut worker, now)
-    worker_set_turn(mut worker, .Running, now)
+}
+
+// Use the last applicable options in the read batch, including any setup answer.
+priv fn worker_check_choice(mut worker: Worker, now: Time) fails { ProviderError } {
+    if worker.phase == .CheckModel { return worker_setup(mut worker, now)? }
+    if !(worker.phase is .Prompt | .SetModel) { return }
+    let .Some(index) = worker_session_call_index(worker) else { return }
+    let .Some(input) = worker.input else { fail ProviderError.InvalidTurn }
+    let selecting = worker.phase == .SetModel
+    let change = session_model(worker.session, input.model, selecting)
+    if selecting {
+        // With resend enabled, only an unlisted default or auto choice keeps the current model.
+        if change is .Keep && worker.outbound[index].sent == 0 {
+            let _ = worker.outbound.remove(index) catch { _ => fail ProviderError.InvalidTurn }
+            worker.setup_mode()?
+        }
+        return
+    }
+    if !(change is .Missing) { return }
+    // A later frame cannot follow a partial prompt on this pipe. Keep the native session for the next load.
+    if !worker_keep_answers(mut worker) { worker_disconnect(mut worker) }
+    worker.last_setup = .None
+    worker_model_failure(mut worker, now)?
 }

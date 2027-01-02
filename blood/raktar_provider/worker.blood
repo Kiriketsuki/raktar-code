@@ -9,7 +9,8 @@ priv const OUTBOUND_COMPACT_MIN: u64 = 64
 
 @derive(Copy, Eq, Show)
 pub enum Phase {
-    Dormant, Launch, Initialize, Authenticate, New, Load, Resume, SetModel, SetMode, Idle, Prompt, Grace, Closing, Closed,
+    Dormant, Launch, Initialize, Authenticate, New, Load, Resume, CheckModel, SetModel, SetMode,
+    Idle, Prompt, Grace, Closing, Closed,
 }
 
 priv struct Outbound {
@@ -209,12 +210,16 @@ priv fn worker_has_outbound(worker: Worker) -> bool {
 }
 
 // The next turn can be queued while the pipe still holds requests from the previous one.
-priv fn worker_session_call_queued(worker: Worker) -> bool {
-    if !(worker.phase is .Prompt | .SetModel | .SetMode) { return false }
+priv fn worker_session_call_index(worker: Worker) -> Option<u64> {
+    if !(worker.phase is .Prompt | .SetModel | .SetMode) { return .None }
     for i in worker.outbound_head..worker.outbound.len() {
-        if worker.outbound[i].call { return true }
+        if worker.outbound[i].call { return .Some(i) }
     }
-    false
+    .None
+}
+
+priv fn worker_session_call_queued(worker: Worker) -> bool {
+    worker_session_call_index(worker).is_some()
 }
 
 priv fn worker_call_active(worker: Worker) -> bool {
@@ -262,6 +267,13 @@ priv fn worker_sent(mut worker: Worker, now: Time) {
         .Initialize | .New | .Load | .Resume => .Some(now.ms.saturating_add(STARTUP_MS)),
         .Closing => .Some(now.ms.saturating_add(CLOSE_MS)),
         _ => .None,
+    }
+    // Until the prompt is complete, a model error still belongs to the start of the turn.
+    if worker.phase == .Prompt {
+        worker.early_failure = false
+        worker.conversation.status = .Active
+        worker_publish(mut worker, now)
+        worker_set_turn(mut worker, .Running, now)
     }
 }
 

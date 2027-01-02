@@ -99,7 +99,7 @@ priv fn release_agent(mut service: Service, index: u64)
     let thread = agent.worker.conversation.thread_id.clone()
     let _ = service.attempts.remove(thread)
     let _ = service.replacements.remove(thread)
-    if (try agent.dispose(mut service.keys)).is_err() { fail internal() }
+    if !retire_agent(mut service, move agent) { fail internal() }
 }
 
 priv fn direct_action(mut service: Service, job: raktar_messages.FollowUpAction)
@@ -142,6 +142,7 @@ priv fn dispatch_action(mut service: Service, thread: str)
     let .Claim(next) = decide(mut service, move claim)? else { fail internal() }
     let .Some(job) = next else { return }
     if job.owner != .Some(owner.clone()) || job.thread_id != thread { fail internal() }
+    if closed_switch(service.wait.flag) { return }
     let status = match try direct_action(mut service, job) {
         .Ok(value) => value,
         .Err(error) => raktar_engine.Resolution.Fail(error.message.clone()),

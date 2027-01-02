@@ -94,22 +94,51 @@ priv fn agent_close_step<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mu
 pub fn Agent.close<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
     needs { ProviderHost } fails { ProviderError }
 {
-    agent.finish_close(mut ports, .Orderly) catch { _ => fail ProviderError.Cleanup }
+    let _ = agent.close_interruptible(mut ports, { => false })?
 }
 
-priv fn Agent.finish_close<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, reason: CloseReason)
+/// A false result leaves the caller in charge of the remaining close steps through shutdown_all.
+pub fn Agent.close_interruptible<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, stopping: () -> bool)
+    -> bool needs { ProviderHost } fails { ProviderError }
+{
+    agent.finish_close(mut ports, .Orderly, stopping) catch { _ => fail ProviderError.Cleanup }
+}
+
+// An ordinary close grants the group its normal grace. Shutdown can shorten it even after the leader exits.
+priv fn finish_group(mut child: raktar_host.Child, stopping: () -> bool) -> bool
+    needs { ProviderHost } fails { std.sys.IoError }
+{
+    if std.os.target() is .Windows { return true }
+    let grace = raktar_host.Shutdown.start().end
+    child.begin_stop(grace)?
+    while !grace.is_expired() {
+        if stopping() { return false }
+        let _ = child.try_wait()?
+        if child.stop_complete() { break }
+        raktar_host.sleep_ns(std.num.min(IO_QUANTUM_NS, grace.remaining_ns()))
+    }
+    !stopping()
+}
+
+priv fn Agent.finish_close<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, reason: CloseReason, stopping: () -> bool)
+    -> bool
     needs { ProviderHost } fails { ProviderError, std.sys.IoError }
 {
-    if agent.worker.phase == .Closed { return }
+    if agent.worker.phase == .Closed { return true }
+    if stopping() { return false }
     agent_begin_close(mut agent, reason)?
     while agent.worker.connected {
+        if stopping() { return false }
         let step = agent_close_step(mut agent, IO_QUANTUM_NS, mut ports)?
         if (step == .Idle && worker_has_outbound(agent.worker)) || (step == .Partial && worker_outbound_writing(agent.worker)) {
             raktar_host.sleep_ns(CLOSE_POLL_NS)
         }
     }
+    if stopping() { return false }
     worker_closed(mut agent.worker, Time.now(), mut ports)
+    if !agent.children.is_empty() && !finish_group(mut agent.children[0], stopping)? { return false }
     agent_reap(mut agent)?
+    true
 }
 
 pub fn Agent.dispose<P: ?Discard + Ports>(move agent: Agent, mut ports: P)
@@ -140,14 +169,21 @@ priv fn worker_replace(mut worker: Worker) {
 pub fn Agent.settings<P: ?Discard + Ports>(mut agent: Agent, next: Provider, mut ports: P)
     needs { ProviderHost } fails { ProviderError }
 {
+    agent.settings_interruptible(next, mut ports, { => false })?
+}
+
+pub fn Agent.settings_interruptible<P: ?Discard + Ports>(mut agent: Agent, next: Provider, mut ports: P, stopping: () -> bool)
+    needs { ProviderHost } fails { ProviderError }
+{
+    if stopping() { return }
     if agent.worker.phase == .Closed || !agent.worker.provider.changed(next) { return }
     let starting = agent.worker.busy() && agent.worker.turn.is_none() && agent.worker.starts < MAX_STARTS
     if starting {
         let input = agent.worker.input.clone()
         let count = agent.worker.starts
         agent.worker.input = .None
-        agent.close(mut ports)?
-        if input is .Some(turn) {
+        if !agent.close_interruptible(mut ports, stopping)? { return }
+        if !stopping() && input is .Some(turn) {
             worker_replace(mut agent.worker)
             let thread = agent.worker.conversation.thread_id.clone()
             worker_start(mut agent.worker, next, thread, turn, Time.now(), mut ports)?
@@ -155,5 +191,5 @@ pub fn Agent.settings<P: ?Discard + Ports>(mut agent: Agent, next: Provider, mut
         }
         return
     }
-    agent.finish_close(mut ports, .Settings) catch { _ => fail ProviderError.Cleanup }
+    let _ = agent.finish_close(mut ports, .Settings, stopping) catch { _ => fail ProviderError.Cleanup }
 }

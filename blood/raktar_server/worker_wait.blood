@@ -8,14 +8,17 @@ priv linear struct WaitingWorkers {
 
 // The listener can take the workers during an unrelated write, such as a socket disconnect.
 priv linear struct WorkerWait {
+    flag: Switch,
     held: std.sync.Shared<std.sync.Mutex<Vec<WaitingWorkers>>>,
 }
 
 priv fn worker_wait() -> WorkerWait {
-    WorkerWait { held: std.sync.Shared.new_mutex(Vec.new_linear<WaitingWorkers>()) }
+    WorkerWait { flag: new_switch(), held: std.sync.Shared.new_mutex(Vec.new_linear<WaitingWorkers>()) }
 }
 
-priv fn share_wait(wait: WorkerWait) -> WorkerWait { WorkerWait { held: wait.held.share() } }
+priv fn share_wait(wait: WorkerWait) -> WorkerWait {
+    WorkerWait { flag: share_switch(wait.flag), held: wait.held.share() }
+}
 
 priv fn close_waiting(move group: WaitingWorkers, limits: raktar_host.Shutdown, variables: std.sys.EnvMap)
     -> bool needs { Workers } {
@@ -26,7 +29,8 @@ priv fn close_waiting(move group: WaitingWorkers, limits: raktar_host.Shutdown, 
 }
 
 priv fn release_wait(move wait: WorkerWait, variables: std.sys.EnvMap) needs { Workers } {
-    let WorkerWait { held } = move wait
+    let WorkerWait { flag, held } = move wait
+    release_switch(move flag)
     held.release_mutex_with { move leftover =>
         for group in move leftover {
             std.sys.Stdio.eprintln("The server lost the owner of waiting workers.")

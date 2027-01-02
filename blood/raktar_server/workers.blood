@@ -116,9 +116,24 @@ priv fn poll_agent(mut service: Service, mut agent: raktar_provider.Agent) -> bo
     true
 }
 
+// Keep a partially closed agent in the group. Only shutdown_all owns the shared force deadline.
+priv fn retire_agent(mut service: Service, move agent: raktar_provider.Agent) -> bool needs { Workers, std.sys.Env } {
+    let flag = share_switch(service.wait.flag)
+    defer release_switch(move flag)
+    let result = try agent.close_interruptible(mut service.keys, { => closed_switch(flag) })
+    if result is .Ok(true) { return (try agent.dispose(mut service.keys)).is_ok() }
+    service.agents.push_linear(move agent)
+    if result.is_err() { service.log.fatal = true }
+    result.is_ok()
+}
+
 priv fn poll_workers(mut service: Service) needs { Workers, std.sys.Env } {
     let agents = std.mem.take(mut service.agents)
     for agent in move agents {
+        if closed_switch(service.wait.flag) {
+            service.agents.push_linear(move agent)
+            continue
+        }
         let thread = agent.worker.conversation.thread_id.clone()
         let keep = try { poll_agent(mut service, mut agent)? } catch {
             _ => {
@@ -131,7 +146,7 @@ priv fn poll_workers(mut service: Service) needs { Workers, std.sys.Env } {
         } else {
             let _ = service.attempts.remove(thread)
             if service.replacements.remove(thread).is_some() { schedule(mut service, thread) }
-            if (try agent.dispose(mut service.keys)).is_err() { service.log.fatal = true }
+            if !retire_agent(mut service, move agent) { service.log.fatal = true }
         }
     }
 }
@@ -139,11 +154,14 @@ priv fn poll_workers(mut service: Service) needs { Workers, std.sys.Env } {
 priv fn update_workers(mut service: Service) needs { Workers, std.sys.Env } fails { raktar_wire.ErrorPayload } {
     service.configure_agents = false
     let provider = provider_for(mut service, LOCAL)?
+    let flag = share_switch(service.wait.flag)
+    defer release_switch(move flag)
     let agents = std.mem.take(mut service.agents)
     let failed = false
     for agent in move agents {
-        if agent.worker.record.provider_id == LOCAL && (try agent.settings(provider, mut service.keys)).is_err() {
-            failed = true
+        if agent.worker.record.provider_id == LOCAL && !closed_switch(flag) {
+            let result = try agent.settings_interruptible(provider, mut service.keys, { => closed_switch(flag) })
+            if result.is_err() { failed = true }
         }
         service.agents.push_linear(move agent)
     }
@@ -151,13 +169,14 @@ priv fn update_workers(mut service: Service) needs { Workers, std.sys.Env } fail
 }
 
 priv fn work_tick(mut service: Service) needs { Workers, std.sys.Env } {
+    if closed_switch(service.wait.flag) { return }
     if service.configure_agents && (try update_workers(mut service)).is_err() {
         std.sys.Stdio.eprintln("The server could not refresh the agents.")
         service.log.fatal = true
         return
     }
     poll_workers(mut service)
-    if !service.due.is_empty() && (try next_action(mut service)).is_err() {
+    if !closed_switch(service.wait.flag) && !service.due.is_empty() && (try next_action(mut service)).is_err() {
         std.sys.Stdio.eprintln("The server could not dispatch the next action.")
     }
 }

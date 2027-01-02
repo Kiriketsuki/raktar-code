@@ -249,6 +249,7 @@ priv fn serve_requests(mut service: Service, requests: std.sync.Channel<Call>, f
         if service.log.fatal { return false }
         // Stop closes the bridge to wake a pending writer request. A lost writer during service is a failure.
         if service.log.writer_closed { return get_switch(flag).stop.is_some() }
+        if closed_switch(flag) { break }
         if raktar_host.now_ns() >= check {
             let _ = service.keys.store.expire_idle(reading(raktar_provider.Time.now()))
             let expired = service.engine.expired_sockets(raktar_host.unix_millis())

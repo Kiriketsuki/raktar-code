@@ -121,12 +121,12 @@ priv fn start_server(launch: raktar_runtime.Launch, id: str, early: raktar_runti
     let .Ok(listener) = try raktar_transport.listen(.Two, launch.bind_host, launch.port.to_u16()) else {
         fail raktar_runtime.Failure.Listener
     }
-    let flag = new_switch()
+    let wait = worker_wait()
+    defer release_wait(move wait, host.variables)
+    let flag = share_switch(wait.flag)
     errdefer release_switch(move flag)
     let requests = std.sync.Channel.new<Call>(CAPACITY)
     let link = Link { flag: share_switch(flag), requests: requests.sink(), early: early.clone(), variables: host.variables.clone() }
-    let wait = worker_wait()
-    defer release_wait(move wait, host.variables)
     let thread = try { start_network(Network { listener, link, wait: .Some(share_wait(wait)) })? } catch {
         e => {
             requests.close_drain(abandon)

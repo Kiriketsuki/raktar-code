@@ -82,6 +82,9 @@ pub fn Child.pid(child: Child) -> u64 { child.id }
 
 pub fn Child.stdin_closed(child: Child) -> bool { child.input_closed }
 
+/// Poll try_wait first. The leader can exit before the last member of its group.
+pub fn Child.stop_complete(child: Child) -> bool { child.exit.is_some() && child.group_done }
+
 pub fn Child.close_stdin(mut child: Child) needs { ProcessHost } fails { std.sys.IoError } {
     if child.input_closed { return }
     if std.os.target() is .Windows {

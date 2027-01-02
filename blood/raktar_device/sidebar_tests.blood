@@ -53,6 +53,76 @@ test "duplicate project keys cannot replace a valid sidebar" {
     }
 }
 
+@derive(Copy, Eq)
+priv enum SidebarFault { PartialWrite, Replace }
+
+// Several earlier file operations also return WriteFailed. Record where the save stopped.
+priv layer FailSidebarSave(fault: SidebarFault, path: str, pending: str, reached: std.cell.Cell<bool>):
+    std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if fault is .PartialWrite {
+            let expected: [u8] = pending
+            assert bytes == expected
+            std.sys.Fs.write_all(fd, bytes[0..bytes.len / 2])?
+            reached.set(true)
+            fail std.sys.io(.Denied, "write")
+        }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        assert fault is .Replace && to.eq_bytes(path)
+        let .Ok(staged) = try from.to_str() else { fail std.sys.io(.Denied, "staged path") }
+        assert std.sys.Fs.read_text(staged)? == pending
+        reached.set(true)
+        fail std.sys.io(.Denied, "rename")
+    }
+    ..
+}
+
+priv fn check_sidebar_recovery(fault: SidebarFault)
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, DeviceError } {
+    let dir = std.test.TempDir.with_prefix("raktar-sidebar")?
+    defer std.test.TempDir.close(move dir)?
+    let path = dir.join(SIDEBAR_FILE)?
+    let store = DeviceStore { directory: dir.path() }
+    let saved = SavedSidebarState.defaults().with_open(SIDEBAR_MIN_WIDTH, false)
+        .with_expansion(project("a"), false).with_visit(thread("a"), 3)
+    saved.project_order = [project("a"), project("b")]
+    store.save_sidebar(saved)?
+    let before = std.sys.Fs.read(path)?
+    assert store.load_sidebar() == saved
+
+    let changed = saved.with_open(SIDEBAR_MIN_WIDTH, true)
+        .with_expansion(project("a"), true).with_visit(thread("a"), 9)
+    changed.project_order = [project("b"), project("a")]
+    let pending = std.json.encode(changed)
+    let reached = std.cell.Cell.new(false)
+    provide { FailSidebarSave(fault, path, pending, reached) } {
+        assert (try store.save_sidebar(changed)) is .Err(.WriteFailed)
+        assert reached.get()
+    }
+
+    let after = std.sys.Fs.read(path)?
+    assert after.view_of() == before.view_of()
+    assert std.sys.Fs.list(dir.path())?.len() == 1
+    let reopened = DeviceStore { directory: dir.path() }
+    assert reopened.load_sidebar() == saved
+
+    store.save_sidebar(changed)?
+    assert std.sys.Fs.read_text(path)? == pending
+    let recovered = DeviceStore { directory: dir.path() }
+    assert recovered.load_sidebar() == changed
+}
+
+test "sidebar recovery on disk after a partial write" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } { check_sidebar_recovery(.PartialWrite)? }
+}
+
+test "sidebar recovery on disk after a failed replacement" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } { check_sidebar_recovery(.Replace)? }
+}
+
 test "unreadable or damaged sidebar state gives defaults" {
     provide { std.sys.MemFs } {
         let path = "/state/sidebar.json"

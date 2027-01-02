@@ -12,6 +12,7 @@ priv fn save_turn_result(mut service: Service, move item: raktar_engine.Observat
     let state = get_switch(service.wait.flag)
     if state.failed || (state.stop.is_some() && !state.finishing_writes) { fail internal() }
     let .Observe(event, input) = build_work(service, .Signal(move item))? else { fail internal() }
+    input.server_stopping = state.stop.is_some()
     let paused = pause_workers(mut service)
     let result = try service.engine.observe(event, input, mut service.log)
     if paused { resume_workers(mut service) }

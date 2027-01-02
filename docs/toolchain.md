@@ -688,9 +688,9 @@ For exact counts, the shard also rejects extra tests.
 | Shard | Required executions |
 | --- | --- |
 | `checks` | Exactly 192 for `raktar_checks` on each platform |
-| `workspace` | At least 2550 tests across at least 29 Linux packages |
+| `workspace` | At least 2665 tests across at least 29 Linux packages |
 | `workspace-heavy` | At least 378 tests across the five packages in `WINDOWS_HEAVY_PACKAGES` |
-| `workspace-rest` | At least 2160 tests across at least 23 other Windows packages |
+| `workspace-rest` | At least 2229 tests across at least 23 other Windows packages |
 | `provider` | Exact counts for crypto, transport, interfaces, onboarding and provider tests. Windows also requires at least nine `windows_host` tests. |
 | `server` | At least 120 tests for `raktar_server` on Linux and 99 on Windows after the server dependency check |
 | `ui` | At least the platform minimum for each package in `UI_PACKAGES` |

@@ -207,7 +207,7 @@ jobs:
         run: |
           set -euo pipefail
           # Expected minimum sum across the 29 non-gated, non-runtime, non-UI packages on Linux.
-          expected_tests=2550
+          expected_tests=2665
           excluded=" $UI_PACKAGES raktar_checks raktar_interfaces raktar_onboarding raktar_provider raktar_server "
           targets=()
           for manifest in */package.blood; do
@@ -641,7 +641,7 @@ jobs:
         working-directory: blood
         run: |
           # Expected minimum sum across the 23 remaining non-gated, non-runtime, non-UI packages on Windows.
-          $expectedTests = 2160
+          $expectedTests = 2229
           $excluded = @($env:UI_PACKAGES -split '\s+' | Where-Object { $_ }) +
             @($env:WINDOWS_HEAVY_PACKAGES -split '\s+' | Where-Object { $_ }) + @(
               'raktar_checks', 'raktar_interfaces', 'windows_host', 'raktar_onboarding', 'raktar_provider', 'raktar_server'

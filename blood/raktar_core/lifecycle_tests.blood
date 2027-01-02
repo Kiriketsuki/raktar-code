@@ -114,6 +114,24 @@ test "queue_edits_reject_blank_text_unknown_runs_and_active_runs" {
     assert rejection(state, unknown, facts(6))?.error.details.reason == .UnknownRun
 }
 
+test "04 B35 B121 a terminal result during server shutdown holds the queue without trying another start" {
+    let state = queued_state()?
+    for status in [raktar_messages.TurnStatus.Completed, .Failed] {
+        let input = queued_facts(6)
+        input.server_stopping = true
+        input.providers[0].enabled = status == .Completed
+        let ended = turn_ended(state, "run-3", turn(status), input)?
+        let first = run_for(ended.state, "run-3")?
+        assert first.turn is .Some(saved) && saved.status == status
+        let next = run_for(ended.state, "run-5")?
+        assert next.record.status == .Queued && next.record.on_hold && next.record.started_at.is_none()
+        assert next.record.user_message_id == "wait" && active_run(ended.state, "t").is_none()
+        assert ended.actions.is_empty() && activity(ended).is_empty()
+        assert_projection(state, ended, input)?
+        assert_commit(state, ended, input.now)?
+    }
+}
+
 test "a_disabled_or_removed_provider_fails_the_queued_start_after_the_current_turn_ends" {
     let state = queued_state()?
     for removed in [false, true] {

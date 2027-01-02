@@ -20,6 +20,14 @@ priv fn check_approval_detail(mut worker: Worker, tool: str, expected: Card)
     let prompt = if expected.command.is_empty() { expected.title.clone() } else { expected.command.clone() }
     std.r#test.assert_msg(card.command == expected.command && card.title == expected.title && text == prompt,
         "Expected '$prompt'. The card has command '${card.command}' and title '${card.title}'. The waiting text is '$text'.")
+    let wire = raktar_messages.encode_record(.ActivityItem(item.clone()))?
+    let separate = expected.kind == .FileChange && !expected.command.is_empty()
+    std.r#test.assert_msg(wire.contains(r#""separate_command":true"#) == separate,
+        "Expected the separate command flag to match the file change command '$text'.")
+    let answer = raktar_messages.AnswerRequest { request_id: pending.record.request_id.clone(), decision: .Approve }
+    worker.answer(answer, at(40))?
+    let ended = take_activity(mut worker, .Request)?
+    assert ended.status == .Completed && ended.body == item.body
 }
 
 test "tool items bound both fields but the approval request keeps the complete command" {
@@ -49,6 +57,10 @@ test "tool items bound both fields but the approval request keeps the complete c
         let editor = active_prompt()?
         let edit = r#"{"toolCallId":"e","kind":"edit","title":"Write","rawInput":{"path":"a.txt","command":"create"}}"#
         check_approval_detail(mut editor, edit, Card { kind: .FileChange, files: ["a.txt"], command: "create" })?
+
+        let matching = active_prompt()?
+        let same = r#"{"toolCallId":"x","kind":"edit","rawInput":{"path":"make","command":"make\necho done"}}"#
+        check_approval_detail(mut matching, same, Card { kind: .FileChange, files: ["make"], command: "make\necho done" })?
 
         let remover = active_prompt()?
         let remove = r#"{"toolCallId":"d","kind":"delete","rawInput":{"path":"a.txt","command":["rm"," ",7,"a.txt"],"executable":"other"}}"#

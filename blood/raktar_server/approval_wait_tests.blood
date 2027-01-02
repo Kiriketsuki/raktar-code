@@ -83,12 +83,17 @@ priv fn check_open_wait(mut service: Service, request: raktar_messages.RequestRe
     assert wait_row(view_, request.request_id).status == .Waiting
 }
 
-priv fn end_wait(mut service: Service, owner: str, end: WaitEnd)
+priv fn end_wait(mut service: Service, end: WaitEnd)
     needs { Workers, std.sys.Env } fails { raktar_wire.ErrorPayload, raktar_provider.ProviderError }
 {
     if end == .Close {
         service.agents[0].close(mut service.keys)?
         return
+    }
+    // The local session expires in 30 days. The original approval is still waiting a year later.
+    let .Local(user) = access(mut service, .VerifiedLocal(fresh_session()?))? else { fail invalid() }
+    let .Principal(caller) = access(mut service, .Authenticate(.{ session_token: user.session_token }, "POST"))? else {
+        fail invalid()
     }
     let index = if end == .Exit { 1u64 } else { 0u64 }
     let id = service.agents[0].worker.pending[index].record.request_id.clone()
@@ -96,7 +101,7 @@ priv fn end_wait(mut service: Service, owner: str, end: WaitEnd)
         .AnswerRequest { thread_id: "t0", request_id: id, decision: .Approve }
     }
     let cmd = raktar_messages.Command { command_id: "finish", body }
-    let .Command(_) = decide(mut service, .User(owner.clone(), move cmd, .None))? else { fail invalid() }
+    let .Command(_) = decide(mut service, .User(caller.access_session_id, move cmd, .None))? else { fail invalid() }
     next_action(mut service)?
 }
 
@@ -176,7 +181,7 @@ priv fn exercise_wait(end: WaitEnd) needs { ServerHost, std.r#test.Asserts }
     let log = dir.join("replies")?
     let script = dir.join("wait.json")?
     std.sys.write_text(script, wait_script(end))?
-    let (owner, _) = queue_start(mut service, dir.path(), .{
+    let _ = queue_start(mut service, dir.path(), .{
         provider_id: LOCAL, executable: peer, arguments: ["--script", script, "--log", log.clone()],
     })?
     let count = if end == .Exit { 2u64 } else { 1u64 }
@@ -191,7 +196,7 @@ priv fn exercise_wait(end: WaitEnd) needs { ServerHost, std.r#test.Asserts }
             poll_workers(mut service)
             check_open_wait(mut service, request, count)?
             if elapsed == YEAR_SECONDS {
-                end_wait(mut service, owner, end)?
+                end_wait(mut service, end)?
                 check_wait_end(ended_wait(mut service)?, request.request_id, end)?
             }
         }

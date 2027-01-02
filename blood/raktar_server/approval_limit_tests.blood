@@ -142,7 +142,7 @@ priv fn supply_reason(mut service: Service, home: str, reason: str) -> str
     fails { std.sys.IoError, raktar_wire.ErrorPayload, raktar_provider.ProviderError }
 {
     let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
-    let (_, pass) = queue_start(mut service, home, .{
+    let pass = queue_start(mut service, home, .{
         provider_id: LOCAL, executable: peer, arguments: ["--scenario", "approval"],
     })?
     let limit = raktar_host.Deadline.after(START_NS)

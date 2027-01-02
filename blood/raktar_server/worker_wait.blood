@@ -1,0 +1,78 @@
+namespace raktar_server
+
+priv linear struct WaitingWorkers {
+    agents: Vec<raktar_provider.Agent>,
+    keys: Keys,
+    records: raktar_engine.ApprovalRecords,
+}
+
+// The listener can take the workers during an unrelated write, such as a socket disconnect.
+priv linear struct WorkerWait {
+    held: std.sync.Shared<std.sync.Mutex<Vec<WaitingWorkers>>>,
+}
+
+priv fn worker_wait() -> WorkerWait {
+    WorkerWait { held: std.sync.Shared.new_mutex(Vec.new_linear<WaitingWorkers>()) }
+}
+
+priv fn share_wait(wait: WorkerWait) -> WorkerWait { WorkerWait { held: wait.held.share() } }
+
+priv fn close_waiting(move group: WaitingWorkers, limits: raktar_host.Shutdown, variables: std.sys.EnvMap)
+    -> bool needs { Workers } {
+    let WaitingWorkers { agents, keys, records } = move group
+    let selected = handoff_group(move records, mut agents)
+    let closed = provide { std.sys.Env.Fixed(variables.clone()) } { close_workers(move agents, move keys, limits) }
+    selected && closed
+}
+
+priv fn release_wait(move wait: WorkerWait, variables: std.sys.EnvMap) needs { Workers } {
+    let WorkerWait { held } = move wait
+    held.release_mutex_with { move leftover =>
+        for group in move leftover {
+            std.sys.Stdio.eprintln("The server lost the owner of waiting workers.")
+            if !close_waiting(move group, raktar_host.Shutdown.at(0), variables) {
+                std.sys.Stdio.eprintln("The server could not stop the waiting workers.")
+            }
+        }
+    }
+}
+
+priv fn pause_workers(mut service: Service) -> bool {
+    if service.agents.is_empty() { return false }
+    let pending = service.engine.has_pending_approvals()
+    for agent in service.agents {
+        if !agent.worker.pending.is_empty() { pending = true }
+    }
+    if !pending { return false }
+    service.wait.held.with_mutex { slot =>
+        if !slot.is_empty() { return false }
+        let group = WaitingWorkers {
+            agents: std.mem.take(mut service.agents), keys: std.mem.replace(mut service.keys, new_keys(service.id)),
+            records: service.engine.approval_records(),
+        }
+        slot.push_linear(move group)
+        true
+    }
+}
+
+priv fn resume_workers(mut service: Service) {
+    let taken = service.wait.held.with_mutex { slot => try slot.pop_linear() }
+    let .Ok(group) = move taken else { return }
+    let WaitingWorkers { agents, keys, records } = move group
+    records.release()
+    close_keys(std.mem.replace(mut service.keys, move keys))
+    for agent in move agents { service.agents.push_linear(move agent) }
+}
+
+priv fn stop_waiting(network: Network) -> bool needs { Workers } {
+    let .Some(wait) = network.wait else { return true }
+    // A delayed answer needs its own reply before the backend can publish the group for shutdown.
+    loop {
+        let state = get_switch(network.link.flag)
+        let .Some(limits) = state.stop else { return true }
+        let taken = wait.held.with_mutex { slot => try slot.pop_linear() }
+        if move taken is .Ok(group) { return close_waiting(move group, limits, network.link.variables) }
+        if !state.finishing_writes || state.failed || limits.force.is_expired() { return true }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+}

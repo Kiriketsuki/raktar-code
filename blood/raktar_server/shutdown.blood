@@ -1,13 +1,13 @@
 namespace raktar_server
 
 // The answer command can commit before the backend claims its follow-up action.
-priv fn handoff_choices(engine: raktar_engine.Engine, mut worker: raktar_provider.Worker) -> bool
+priv fn handoff_choices(records: raktar_engine.ApprovalRecords, mut worker: raktar_provider.Worker) -> bool
     needs { std.sys.Clock, std.sys.Stdio } {
     let ok = true
     let index = 0u64
     while index < worker.pending.len() {
         let record = worker.pending[index].record.clone()
-        match try engine.saved_answer(record) {
+        match try records.saved_answer(record) {
             .Ok(.None) => {
                 index += 1
                 continue
@@ -29,6 +29,16 @@ priv fn handoff_choices(engine: raktar_engine.Engine, mut worker: raktar_provide
     ok
 }
 
+priv fn handoff_group(move records: raktar_engine.ApprovalRecords, mut agents: Vec<raktar_provider.Agent>) -> bool
+    needs { std.sys.Clock, std.sys.Stdio } {
+    defer records.release()
+    let selected = true
+    for agent in mut agents {
+        if !handoff_choices(records, mut agent.worker) { selected = false }
+    }
+    selected
+}
+
 priv fn save_cancellations(mut engine: raktar_engine.Engine, mut log: Journal) -> bool
     needs { std.sys.Random, std.sys.Clock } {
     if !engine.has_pending_approvals() { return true }
@@ -36,56 +46,15 @@ priv fn save_cancellations(mut engine: raktar_engine.Engine, mut log: Journal) -
     (try engine.cancel_pending_approvals(id, raktar_host.unix_millis(), mut log)).is_ok()
 }
 
-priv fn finish_write(mut engine: raktar_engine.Engine, mut log: Journal, flag: Switch) -> bool
-    needs { std.sys.Random, std.sys.Clock, std.sys.Stdio } {
-    let saved = save_cancellations(mut engine, mut log)
+priv fn finish_approvals(mut service: Service, flag: Switch) -> bool needs { std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let selected = service.agents.is_empty() || handoff_group(service.engine.approval_records(), mut service.agents)
+    let paused = service.engine.has_pending_approvals() && pause_workers(mut service)
+    let saved = save_cancellations(mut service.engine, mut service.log)
+    if paused { resume_workers(mut service) }
     if !saved {
         std.sys.Stdio.eprintln("The server could not save approval cancellations.")
         fail_server_switch(flag)
     }
     flag.value.with_mutex { state => state.finishing_writes = false }
-    saved
-}
-
-priv linear struct ClosingWorkers {
-    agents: Vec<raktar_provider.Agent>,
-    keys: Keys,
-    limits: raktar_host.Shutdown,
-    variables: std.sys.EnvMap,
-}
-
-priv fn close_group(move group: ClosingWorkers) -> bool needs { Workers } {
-    let ClosingWorkers { agents, keys, limits, variables } = move group
-    provide { std.sys.Env.Fixed(variables) } {
-        close_workers(move agents, move keys, limits)
-    }
-}
-
-priv fn finish_approvals(mut engine: raktar_engine.Engine, mut log: Journal, move agents: Vec<raktar_provider.Agent>,
-    move keys: Keys, limits: raktar_host.Shutdown, move flag: Switch) -> bool needs { Workers, std.sys.Env } {
-    defer release_switch(move flag)
-    let selected = true
-    for agent in mut agents {
-        if !handoff_choices(engine, mut agent.worker) { selected = false }
-    }
-    if agents.is_empty() || !engine.has_pending_approvals() {
-        let saved = finish_write(mut engine, mut log, flag)
-        let closed = close_workers(move agents, move keys, limits)
-        return selected && saved && closed
-    }
-    // A single store request can outlast the time available for the agents to flush their replies.
-    let group = ClosingWorkers { agents, keys, limits, variables: std.sys.Env.snapshot() }
-    match std.sys.Thread.spawn(move group, std.sys.Thread.Options {}, close_group) {
-        .Ok(thread) => {
-            let saved = finish_write(mut engine, mut log, flag)
-            let closed = thread.join()
-            selected && saved && closed
-        },
-        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
-            std.sys.Stdio.eprintln("The server could not start worker cleanup in parallel.")
-            if !close_group(move arg) { std.sys.Stdio.eprintln("The server could not stop the workers.") }
-            let _ = finish_write(mut engine, mut log, flag)
-            false
-        },
-    }
+    selected && saved
 }

@@ -19,15 +19,21 @@ test "shutdown reads only committed choices for the matching live callback" {
             defer writer.close(mut log)?
             running(mut writer, mut log)?
             let .RequestRaised(_, request, _) = approval() else { fail EngineError.InvalidRecord }
-            assert !writer.has_pending_approvals() && writer.saved_answer(request)?.is_none()
+            let initial = writer.approval_records()
+            defer initial.release()
+            assert !writer.has_pending_approvals() && initial.saved_answer(request)?.is_none()
             let _ = writer.observe(approval(), facts(6), mut log)?
-            assert writer.has_pending_approvals() && writer.saved_answer(request)?.is_none()
+            let pending = writer.approval_records()
+            defer pending.release()
+            assert writer.has_pending_approvals() && pending.saved_answer(request)?.is_none()
             let cmd = command("choice", .AnswerRequest { thread_id: "t", request_id: "q", decision: answer })
             let _ = writer.command(cmd, facts(7), mut log)?
             assert !writer.has_pending_approvals()
-            assert writer.saved_answer(request)? == .Some(answer)
+            let saved = writer.approval_records()
+            defer saved.release()
+            assert saved.saved_answer(request)? == .Some(answer) && pending.saved_answer(request)?.is_none()
             request.thread_id = "other"
-            assert (try writer.saved_answer(request)) is .Err(.InvalidRecord)
+            assert (try saved.saved_answer(request)) is .Err(.InvalidRecord)
             assert writer.claim("t", "worker", facts(8))? is .Some(job) && job.request is .AnswerRequest(chosen) &&
                 chosen.decision == answer
         }

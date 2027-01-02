@@ -48,8 +48,8 @@ test "05 B38 the server hands each saved choice to the worker once and leaves it
             }
             let _ = decide(mut service, .User(owner, move command, .None))?
             assert service.agents[0].worker.pending.len() == APPROVAL_COUNT
-            assert handoff_choices(service.engine, mut service.agents[0].worker)
-            assert handoff_choices(service.engine, mut service.agents[0].worker)
+            assert handoff_group(service.engine.approval_records(), mut service.agents)
+            assert handoff_group(service.engine.approval_records(), mut service.agents)
             assert service.agents[0].worker.pending.len() == 1
             assert service.agents[0].worker.pending[0].record.request_id == other
             let limit = raktar_host.Deadline.after(START_NS)

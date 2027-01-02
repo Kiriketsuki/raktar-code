@@ -77,11 +77,25 @@ pub fn Engine.observe<O: ?Discard + Observer>(
 
 pub fn Engine.has_pending_approvals(engine: Engine) -> bool { !engine.state.pending.is_empty() }
 
+pub linear struct ApprovalRecords {
+    priv source: Generation,
+    priv uncertain: bool,
+}
+
+pub fn Engine.approval_records(engine: Engine) -> ApprovalRecords {
+    ApprovalRecords { source: engine.generation(), uncertain: engine.db.uncertain }
+}
+
+pub fn ApprovalRecords.release(move records: ApprovalRecords) {
+    let ApprovalRecords { source, .. } = move records
+    source.release()
+}
+
 // A committed choice can still be waiting for its action claim. Never wait on the database to find it.
-pub fn Engine.saved_answer(engine: Engine, pending: raktar_messages.RequestRecord)
+pub fn ApprovalRecords.saved_answer(records: ApprovalRecords, pending: raktar_messages.RequestRecord)
     -> Option<raktar_messages.ApprovalDecision> fails { EngineError } {
-    require_ready(engine.db)?
-    let .Some(row) = engine.current.lookup("request", pending.request_id) else { return .None }
+    if records.uncertain { fail .WorkerUnavailable }
+    let .Some(row) = records.source.snapshot.lookup("request", pending.request_id) else { return .None }
     let record = try { raktar_messages.decode_record(row.record_text)? } catch { e => fail EngineError.Codec(e) }
     let .Request(request) = record else { fail EngineError.InvalidRecord }
     if request.request_id != pending.request_id || request.thread_id != pending.thread_id ||

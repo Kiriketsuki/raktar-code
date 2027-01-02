@@ -35,6 +35,7 @@ priv linear struct Backend {
     port: raktar_engine.Attachment,
     host: HostFacts,
     monitor: ReadyCheck,
+    wait: WorkerWait,
     requests: std.sync.Channel<Call>,
     flag: Switch,
     launch: raktar_runtime.Launch,
@@ -117,6 +118,7 @@ priv linear struct Service {
     home: str,
     records: Vec<raktar_messages.ProviderCheckResult> = [],
     monitor: ReadyCheck,
+    wait: WorkerWait,
     agents: Vec<raktar_provider.Agent>,
     keys: Keys,
     gateway: Gateway,
@@ -141,19 +143,24 @@ priv fn submit_service(mut service: Service, move request: raktar_engine.Work) -
     service.serial
 }
 
-priv fn result_service(mut service: Service, ticket: u64) -> raktar_engine.Response
+priv fn result_service(mut service: Service, ticket: u64, answering: bool = false) -> raktar_engine.Response
     needs { raktar_crypto.Crypto, raktar_engine.Storage, std.sys.Stdio } fails { raktar_engine.EngineError } {
     loop {
         if service.log.replies.remove(ticket) is .Some(result) { return result? }
-        if !service.engine.step(mut service.inbox, mut service.log) { fail .WorkerUnavailable }
+        let paused = !answering && pause_workers(mut service)
+        let stepped = service.engine.step(mut service.inbox, mut service.log)
+        if paused { resume_workers(mut service) }
+        if !stepped { fail .WorkerUnavailable }
         flush(mut service)
     }
 }
 
 priv fn work_service(mut service: Service, move request: raktar_engine.Work) -> raktar_engine.Response
     needs { raktar_crypto.Crypto, raktar_engine.Storage, std.sys.Stdio } fails { raktar_engine.EngineError } {
+    // Only the reply to the answer command can tell us whether the user choice was accepted.
+    let answering = request is .Command(_, cmd, _) && cmd.body is .AnswerRequest { .. }
     let ticket = submit_service(mut service, move request)?
-    let result = result_service(mut service, ticket)?
+    let result = result_service(mut service, ticket, answering)?
     if result is .Command(outcome) && !outcome.repeated { track_replacements(mut service, outcome.events) }
     result
 }
@@ -269,14 +276,16 @@ priv fn serve_requests(mut service: Service, requests: std.sync.Channel<Call>, f
 }
 
 priv fn start_engine(move port: raktar_engine.Attachment, launch: raktar_runtime.Launch, id: str,
-    host: HostFacts, monitor: ReadyCheck) -> Service needs { Workers, std.sys.Env } fails { raktar_engine.EngineError } {
+    host: HostFacts, monitor: ReadyCheck, wait: WorkerWait)
+    -> Service needs { Workers, std.sys.Env } fails { raktar_engine.EngineError } {
     let log = Journal {}
     let engine = raktar_engine.attach(move port, mut log)?
-    open_service(move engine, move log, launch, id, host, monitor)?
+    open_service(move engine, move log, launch, id, host, monitor, wait)?
 }
 
 priv fn open_service(move engine: raktar_engine.Engine, move log: Journal, launch: raktar_runtime.Launch, id: str,
-    host: HostFacts, monitor: ReadyCheck) -> Service needs { Workers, std.sys.Env } fails { raktar_engine.EngineError } {
+    host: HostFacts, monitor: ReadyCheck, wait: WorkerWait)
+    -> Service needs { Workers, std.sys.Env } fails { raktar_engine.EngineError } {
     errdefer {
         if (try engine.close(mut log)).is_err() { std.sys.Stdio.eprintln("The writer could not close after startup failed.") }
     }
@@ -294,7 +303,8 @@ priv fn open_service(move engine: raktar_engine.Engine, move log: Journal, launc
     open_ready_check(monitor, folder, home, saved)?
     Service {
         engine, inbox, sender, log, launch: launch.clone(), id: id.clone(), home, folder, machine, version: host.version.clone(),
-        monitor: share_ready_check(monitor), checks: Vec.new_linear<PendingCheck>(), agents: Vec.new_linear<raktar_provider.Agent>(),
+        monitor: share_ready_check(monitor), checks: Vec.new_linear<PendingCheck>(), wait: share_wait(wait),
+        agents: Vec.new_linear<raktar_provider.Agent>(),
         clients: Vec.new_linear<Client>(), keys: new_keys(id), gateway, endpoint: tool_endpoint(launch),
     }
 }
@@ -304,19 +314,20 @@ priv fn serve_backend(move backend: Backend) -> bool needs { Workers, AddressLoo
 }
 
 priv fn serve_configured(move backend: Backend) -> bool needs { Workers, std.sys.Env, AddressLookup } {
-    let Backend { port, requests, flag, launch, id, host, monitor } = move backend
+    let Backend { port, requests, flag, launch, id, host, monitor, wait } = move backend
     defer release_ready_check(move monitor)
+    defer release_wait(move wait, host.variables)
     provide { raktar_onboarding.WorkerChecks } {
-        operate(move port, move requests, move flag, launch, id, host, monitor)
+        operate(move port, move requests, move flag, launch, id, host, monitor, wait)
     }
 }
 
 priv fn operate(move port: raktar_engine.Attachment, move requests: std.sync.Channel<Call>, move flag: Switch,
-    launch: raktar_runtime.Launch, id: str, host: HostFacts, monitor: ReadyCheck)
+    launch: raktar_runtime.Launch, id: str, host: HostFacts, monitor: ReadyCheck, wait: WorkerWait)
     -> bool needs { Workers, raktar_onboarding.Native, AddressLookup } {
     defer release_switch(move flag)
     defer requests.close_drain(abandon)
-    let .Ok(service) = try start_engine(move port, launch, id, host, monitor) else {
+    let .Ok(service) = try start_engine(move port, launch, id, host, monitor, wait) else {
         if closed_switch(flag) { return true }
         fail_server_switch(flag)
         return false
@@ -325,23 +336,20 @@ priv fn operate(move port: raktar_engine.Attachment, move requests: std.sync.Cha
     if !result { fail_server_switch(flag) }
     let state = get_switch(flag)
     let limits = state.stop ?? raktar_host.Shutdown.start()
-    let final_write: Option<Switch> = if state.finishing_writes && !state.failed { .Some(share_switch(flag)) } else { .None }
-    let stopped = stop_service(move service, limits, move final_write)
-    result && stopped
+    let saved = !state.finishing_writes || state.failed || finish_approvals(mut service, flag)
+    let stopped = stop_service(move service, limits)
+    result && stopped && saved
 }
 
-priv fn stop_service(move service: Service, limits: raktar_host.Shutdown, move final_write: Option<Switch> = .None)
-    -> bool needs { Workers, std.sys.Env } {
+priv fn stop_service(move service: Service, limits: raktar_host.Shutdown) -> bool needs { Workers, std.sys.Env } {
     close_gateway(mut service)
-    let Service { engine, inbox, sender, log, monitor, checks, agents, clients, keys, .. } = move service
+    let Service { engine, inbox, sender, log, monitor, checks, agents, clients, keys, wait, .. } = move service
     let stopped = stop_ready_check(monitor)
     release_ready_check(move monitor)
+    release_wait(move wait, std.sys.Env.snapshot())
     close_clients(move clients)
     close_checks(move checks)
-    let joined = match move final_write {
-        .Some(flag) => finish_approvals(mut engine, mut log, move agents, move keys, limits, move flag),
-        .None => close_workers(move agents, move keys, limits),
-    }
+    let joined = close_workers(move agents, move keys, limits)
     sender.release()
     inbox.release()
     let closed = try engine.close(mut log)

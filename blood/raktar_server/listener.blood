@@ -3,6 +3,7 @@ namespace raktar_server
 priv linear struct Network {
     listener: raktar_transport.Listener,
     link: Link,
+    wait: Option<WorkerWait> = .None,
 }
 
 priv linear struct Peer {
@@ -11,9 +12,10 @@ priv linear struct Peer {
     previews: std.sync.Sink<std.sys.Thread<()>>,
 }
 
-priv fn close_network(move network: Network) needs { std.sys.Net } {
-    let Network { listener, link } = move network
+priv fn close_network(move network: Network) needs { Workers } {
+    let Network { listener, link, wait } = move network
     listener.close()
+    if move wait is .Some(slot) { release_wait(move slot, link.variables) }
     release_link(move link)
 }
 
@@ -99,7 +101,7 @@ priv fn listen_loop(move network: Network) -> bool needs { Workers } {
         id += 1
         accept_peer(mut jobs, Peer { connection, link: client_link(network.link, id), previews: previews.sink() })
     }
-    true
+    stop_waiting(network)
 }
 
 priv fn start_network(move network: Network) -> std.sys.Thread<bool> needs { Workers } fails { raktar_runtime.Failure } {
@@ -123,7 +125,9 @@ priv fn start_server(launch: raktar_runtime.Launch, id: str, early: raktar_runti
     errdefer release_switch(move flag)
     let requests = std.sync.Channel.new<Call>(CAPACITY)
     let link = Link { flag: share_switch(flag), requests: requests.sink(), early: early.clone(), variables: host.variables.clone() }
-    let thread = try { start_network(Network { listener, link })? } catch {
+    let wait = worker_wait()
+    defer release_wait(move wait, host.variables)
+    let thread = try { start_network(Network { listener, link, wait: .Some(share_wait(wait)) })? } catch {
         e => {
             requests.close_drain(abandon)
             fail e
@@ -137,13 +141,14 @@ priv fn start_server(launch: raktar_runtime.Launch, id: str, early: raktar_runti
     let monitor = new_check()
     let backend = Backend {
         port, flag: share_switch(flag), requests, launch: launch.clone(), id: id.clone(),
-        host: host.clone(), monitor: share_ready_check(monitor),
+        host: host.clone(), monitor: share_ready_check(monitor), wait: share_wait(wait),
     }
     match std.sys.Thread.spawn(move backend, std.sys.Thread.Options {}, serve_backend) {
         .Ok(driver) => Running { flag, monitor, bridge: .Some(move bridge), listener: move thread, driver },
         .Err(std.sys.Thread.SpawnError { arg, .. }) => {
             fail_server_switch(flag)
-            let Backend { port, requests, flag: copy, monitor: other, .. } = move arg
+            let Backend { port, requests, flag: copy, monitor: other, wait: paused, .. } = move arg
+            release_wait(move paused, host.variables)
             release_ready_check(move other)
             release_ready_check(move monitor)
             port.release()

@@ -135,7 +135,7 @@ priv fn agent_write(mut agent: Agent, allow_call: bool) -> bool needs { Provider
     wrote
 }
 
-priv fn Agent.end_of_pipe<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
+priv fn agent_end_of_pipe<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
     needs { ProviderHost } fails { ProviderError }
 {
     let exit: Option<raktar_host.ExitStatus> = try agent.children[0].wait_until(raktar_host.Deadline.after(EXIT_RACE_NS))
@@ -168,12 +168,12 @@ priv fn agent_read<P: ?Discard + Ports>(mut agent: Agent, ns: u64, mut ports: P)
             true
         },
         .Closed => {
-            agent.end_of_pipe(mut ports)?
+            agent_end_of_pipe(mut agent, mut ports)?
             false
         },
         .Timeout => {
             if agent.write_failed && agent.children[0].try_wait()?.is_none() {
-                agent.end_of_pipe(mut ports)?
+                agent_end_of_pipe(mut agent, mut ports)?
             }
             false
         },
@@ -206,7 +206,7 @@ pub fn Agent.poll<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports
         let input = agent_drain_input(mut agent, 0, mut ports)?
         if agent.worker.connected {
             agent_flush(mut agent, input is .Idle | .Ready)
-            if agent.write_failed { agent.end_of_pipe(mut ports)? }
+            if agent.write_failed { agent_end_of_pipe(mut agent, mut ports)? }
         }
     } else if agent.worker.connected {
         agent_flush(mut agent)

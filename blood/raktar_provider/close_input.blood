@@ -42,7 +42,7 @@ priv fn agent_drain_input<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, m
             let ns = if i == 0 { wait_ns } else { 0u64 }
             let result = try close_read(mut agent, ns)
             if result is .Ok(.Some(0)) && agent.worker.phase != .Closing {
-                agent.end_of_pipe(mut ports)?
+                agent_end_of_pipe(mut agent, mut ports)?
                 return .Stopped
             }
             if result is .Err(_) | .Ok(.Some(0)) {

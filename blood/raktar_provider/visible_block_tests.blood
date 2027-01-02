@@ -1,0 +1,158 @@
+namespace raktar_provider
+
+priv const THOUGHT_STEP_MS: u64 = 400
+priv const THOUGHT_IDLE_MS: u64 = 800
+
+priv fn send_text_update(mut worker: Worker, kind: raktar_messages.ActivityItemType, text: str, ms: u64)
+    needs { ProviderHost } fails { ProviderError }
+{
+    let name = if kind == .Reasoning { "agent_thought_chunk" } else { "agent_message_chunk" }
+    let content = "{\"type\":\"text\",\"text\":${std.json.encode(text)}}"
+    session_update(mut worker, "{\"sessionUpdate\":\"$name\",\"content\":$content}", ms)?
+}
+
+priv fn published_text(mut worker: Worker, kind: raktar_messages.ActivityItemType, visible: str, streaming: bool)
+    -> raktar_messages.ActivityItemRecord needs { std.r#test.Asserts } fails { raktar_messages.CodecError }
+{
+    assert worker.items.len() == 1
+    let events = worker.take_observations()
+    verify_records(events)?
+    let item = worker.items[0]
+    assert item.item_type == kind && item.body.text == .Some(visible.clone())
+    assert item.body.streaming == .Some(streaming)
+    if streaming {
+        assert item.status == .Running && worker.outcome() == .Some(.Running)
+    } else {
+        assert item.status == .Completed
+    }
+    let seen = false
+    for event in events {
+        if event is .Activity(update) {
+            assert !seen && update == item
+            seen = true
+        }
+    }
+    assert seen
+    item.clone()
+}
+
+priv fn still_visible(worker: Worker, previous: raktar_messages.ActivityItemRecord) needs { std.r#test.Asserts } {
+    assert worker.outcome() == .Some(.Running) && worker.observations.is_empty()
+    assert worker.items.len() == 1 && worker.items[0] == previous
+}
+
+test "provider spec05_a42_b133_b134 a thought and an answer show the same blocks around a fence" {
+    provide { ProviderHost } {
+        for kind in [raktar_messages.ActivityItemType.Reasoning, .Message] {
+            let worker = active_prompt()?
+            send_text_update(mut worker, kind, "See this:\n\n```\nline 1\n", 0)?
+            let first = published_text(mut worker, kind, "See this:\n\n", true)?
+            send_text_update(mut worker, kind, "\nline 2\n", 500)?
+            still_visible(worker, first)
+            send_text_update(mut worker, kind, "```\nDone", 900)?
+            let block = published_text(mut worker, kind, "See this:\n\n```\nline 1\n\nline 2\n```\n", true)?
+            assert block.item_id == first.item_id
+        }
+    }
+}
+
+test "provider spec05_a43_b136_b137_b139 a thought waits for the next step and for silence after the last chunk" {
+    provide { ProviderHost } {
+        let worker = active_prompt()?
+        let ports = TestPorts {}
+        send_text_update(mut worker, .Reasoning, "One.\n\nT", 0)?
+        let first = published_text(mut worker, .Reasoning, "One.\n\n", true)?
+        send_text_update(mut worker, .Reasoning, "wo.\n\nTh", THOUGHT_STEP_MS - 1)?
+        still_visible(worker, first)
+        worker_tick(mut worker, at(THOUGHT_STEP_MS), mut ports)?
+        still_visible(worker, first)
+        send_text_update(mut worker, .Reasoning, "r", THOUGHT_STEP_MS)?
+        let second = published_text(mut worker, .Reasoning, "One.\n\nTwo.\n\n", true)?
+        assert second.item_id == first.item_id
+        // Silence starts at the last input, even when that input publishes no step.
+        let last_input = THOUGHT_STEP_MS + 200
+        send_text_update(mut worker, .Reasoning, "ee", last_input)?
+        still_visible(worker, second)
+        let release = last_input + THOUGHT_IDLE_MS
+        worker_tick(mut worker, at(release - 1), mut ports)?
+        still_visible(worker, second)
+        worker_tick(mut worker, at(release), mut ports)?
+        let full = published_text(mut worker, .Reasoning, "One.\n\nTwo.\n\nThree", true)?
+        assert full.item_id == first.item_id
+        send_text_update(mut worker, .Reasoning, " is long", release + 500)?
+        still_visible(worker, full)
+        send_text_update(mut worker, .Reasoning, ".\n\nFour", release + 1_000)?
+        let third = published_text(mut worker, .Reasoning, "One.\n\nTwo.\n\nThree is long.\n\n", true)?
+        assert third.item_id == first.item_id
+    }
+}
+
+test "provider spec05_a43_b138 the first answer chunk completes the thought while the turn runs" {
+    provide { ProviderHost } {
+        let worker = active_prompt()?
+        send_text_update(mut worker, .Reasoning, "One.\n\nTwo", 0)?
+        let first = published_text(mut worker, .Reasoning, "One.\n\n", true)?
+        send_text_update(mut worker, .Message, "Answer", 100)?
+        let done = published_text(mut worker, .Reasoning, "One.\n\nTwo", false)?
+        assert done.item_id == first.item_id && worker.outcome() == .Some(.Running)
+        send_text_update(mut worker, .Message, ".\n\nMore", 200)?
+        let answer = take_activity(mut worker, .Message)?
+        assert worker.items.len() == 2 && worker.items[0] == done
+        assert answer.item_id != done.item_id && answer.body.text == .Some("Answer.\n\n")
+    }
+}
+
+test "provider spec05_a43_b138 an early turn end shows the entire thought at once" {
+    provide { ProviderHost } {
+        let worker = active_prompt()?
+        let ports = TestPorts {}
+        send_text_update(mut worker, .Reasoning, "One.\n\nTwo", 0)?
+        let first = published_text(mut worker, .Reasoning, "One.\n\n", true)?
+        send_text_update(mut worker, .Reasoning, " is done", 50)?
+        still_visible(worker, first)
+        let reply = r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#
+        worker_line(mut worker, reply, at(100), mut ports)?
+        let done = published_text(mut worker, .Reasoning, "One.\n\nTwo is done", false)?
+        assert done.item_id == first.item_id && worker.outcome() == .Some(.Completed)
+        worker_tick(mut worker, at(50 + THOUGHT_IDLE_MS), mut ports)?
+        assert worker.observations.is_empty() && worker.items[0] == done
+    }
+}
+
+priv fn check_title_steps(body: str, ending: str, tail: str)
+    needs { ProviderHost, std.r#test.Asserts } fails { ProviderError, raktar_messages.CodecError }
+{
+    for title in ["## Plan", "## Plan:", "**Plan**", "**Plan**:"] {
+        for gap in ["", "\n"] {
+            for kind in [raktar_messages.ActivityItemType.Message, .Reasoning] {
+                let worker = active_prompt()?
+                let lead = "Intro text.\n\n$title\n$gap"
+                send_text_update(mut worker, kind, lead, 0)?
+                let first = published_text(mut worker, kind, "Intro text.\n\n", true)?
+                send_text_update(mut worker, kind, body, 500)?
+                still_visible(worker, first)
+                send_text_update(mut worker, kind, " is easy.$ending$tail", 1_000)?
+                let block = published_text(mut worker, kind, "$lead$body is easy.$ending", true)?
+                assert block.item_id == first.item_id
+            }
+        }
+    }
+}
+
+test "provider spec05_a43_b135 a heading or a bold line waits for the paragraph after it" {
+    provide { ProviderHost } {
+        check_title_steps("Step one", "\n\n", "Next")?
+    }
+}
+
+test "provider spec05_a43_b135 a heading or a bold line stays with the first list item until the next item" {
+    provide { ProviderHost } {
+        check_title_steps("- Step one", "\n", "- Step two")?
+    }
+}
+
+test "provider spec05_a43_b135 a second heading stays with the first title and its text until the next heading" {
+    provide { ProviderHost } {
+        check_title_steps("### Details\n\nStep one", "\n", "### Next")?
+    }
+}

@@ -58,7 +58,7 @@ priv fn run_gated_peer(home: str) needs { ServerHost }
     let input = raktar_host.ControlInput.new()
     loop {
         let frame = input.read_within(START_NS)?
-        if frame is .Closed { std.sys.Process.exit(0) }
+        if frame is .Closed { break }
         let .Message(line) = frame else { fail std.sys.io(.TimedOut, "gated peer") }
         let request = std.json.Value.parse(line)?
         let method = if request.get_view("method") is .Some(name) { (name.as_str() ?? "").clone() } else { "" }
@@ -76,11 +76,13 @@ priv fn run_gated_peer(home: str) needs { ServerHost }
             _ => gate_reply(id, "{}")?,
         }
     }
+    std.sys.Process.exit(0)
 }
 
 priv fn configure_gate(c: ApprovalCase, token: str, mode: str) needs { Integration }
     fails { std.sys.IoError, std.Malformed, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let .Some(selector) = std.sys.Env.arg(0) else { fail invalid() }
+    std.sys.write_text(c.log, "")?
     let config = raktar_messages.ProviderConfigInput {
         provider_id: LOCAL, executable: c.peer.clone(), arguments: [selector.clone()],
         variables: [

@@ -19,13 +19,18 @@ priv fn drain_before_creation(mut client: raktar_client.Client, local: bool = fa
     fail .Timeout
 }
 
-priv fn dispatch_live_first(mut desk: LiveDesk, env: str, edit: str)
+priv fn dispatch_live_first(mut desk: LiveDesk, env: str, edit: str, change_model: bool = false)
     -> (str, raktar_view.PendingText, raktar_shell.EventKey) needs { ActionHost } fails { raktar_client.Failure } {
     dispatch(mut desk.app, .NewDraft { project: .{ environment_id: env.clone(), project_id: "project" }, change: .Push })
     assert wait_live(mut desk, |a| a.page.history.current() is .Draft(_) && shows_model(a, "small"))
     let .Draft(draft) = desk.app.page.history.current() else { fail .InvalidRequest }
     let scene = test_scene(1440.0, 950.0)
     defer scene.close()
+    if change_model {
+        paint(mut scene, mut desk.app)
+        pick_control(mut scene, mut desk.app, .Model("large"))
+        assert shows_model(desk.app, "large")
+    }
     type_message(mut scene, mut desk.app, "First message")
     press_enter(mut scene, mut desk.app)
     assert wait_live(mut desk, |a| a.outgoing.any({ job => job.intent is .Promote { .. } }))
@@ -43,9 +48,9 @@ priv fn dispatch_live_first(mut desk: LiveDesk, env: str, edit: str)
 
 // Only the other desktop reads the server after dispatch. The sender has no thread subscription.
 priv fn verify_remote_commit(mut host: LiveDesk, mut desk: LiveDesk, first: raktar_view.PendingText,
-    key: raktar_shell.EventKey) needs { ActionHost } fails { raktar_client.Failure } {
+    key: raktar_shell.EventKey, stage: CreationStage = .Any) needs { ActionHost } fails { raktar_client.Failure } {
     view_live(mut host, first.key.thread_id)
-    assert wait_live(mut host, |a| received_count(a, "First message") == 1)
+    assert wait_live(mut host, |a| received_count(a, "First message") == 1 && creation_stage(a, stage))
     assert host.app.thread is .Some(view) && view.timeline.key == first.key && view.timeline.items.any({ item =>
         item.body.role == .Some(.User) && item.body.message_id == .Some(first.message_id.clone())
     })

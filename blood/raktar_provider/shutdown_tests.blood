@@ -120,8 +120,11 @@ priv fn dispose_group(move group: Vec<Agent>, mut ports: TestPorts)
 }
 
 @timeout(secs: 45)
-test "server shutdown cancels pending and late approvals within the shared budget for silent peers" {
+test "provider spec05_a27_b103_b214 spec01_b34 shutdown closes silent peers together and cancels pending and late approvals" {
     provide { ProviderHost } {
+        check_shared_close(1)?
+        check_shared_close(3)?
+        check_shared_close(3, STORAGE_NS)?
         let dir = peer_dir()?
         defer dir.close()?
         let ports = TestPorts {}

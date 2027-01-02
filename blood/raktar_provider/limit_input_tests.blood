@@ -30,7 +30,7 @@ priv fn refill_limit(mut agent: Agent, bytes: std.bytes.Bytes, start: u64) -> u6
 }
 
 priv fn trace_input(mut agent: Agent, mut ports: TestPorts, bytes: std.bytes.Bytes, start: u64,
-    limit: raktar_host.Shutdown) -> LimitTrace needs { ProviderHost } fails { std.sys.IoError, ProviderError }
+    limit: raktar_host.Shutdown) -> LimitTrace needs { ProviderHost } fails { ProviderError }
 {
     let trace = LimitTrace {}
     let prior = agent.received

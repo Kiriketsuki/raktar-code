@@ -41,25 +41,59 @@ priv fn rgb_bits(red: f16, green: f16, blue: f16) -> [u16; 3] {
     [red.to_bits(), green.to_bits(), blue.to_bits()]
 }
 
-priv fn project_fill(scene: ui.Scene<Message>, frame: ui.engine.FrameBuffers, title: str, signs: str) -> [u16; 3] {
+@derive(Copy)
+priv struct TileSample {
+    assigned: [u16; 3],
+    overlap: bool = false,
+    painted: Option<[u16; 3]> = .None,
+}
+
+priv fn tile_background(scene: ui.Scene<Message>) -> [u16; 3] {
+    let .Some(node) = scene.slab.shown.find(project_bar().child("tile")) else {
+        assert false
+        return [0, 0, 0]
+    }
+    let .Some(bg) = scene.slab.shown.style[node].bg else {
+        assert false
+        return [0, 0, 0]
+    }
+    assert bg.a == 1.0
+    rgb_bits(bg.r.to_f16(), bg.g.to_f16(), bg.b.to_f16())
+}
+
+priv fn project_sample(scene: ui.Scene<Message>, frame: ui.engine.FrameBuffers, title: str, signs: str) -> TileSample {
     let tile = bar_text(scene, frame, "tile", signs)
     let name = bar_text(scene, frame, "project", title)
     assert tile.w == raktar_ui_base.TILE_SIZE && tile.h == tile.w
     assert tile.right() <= name.x && tile.y < name.bottom() && name.y < tile.bottom()
     assert scene.a11y.speak(project_bar().child("tile")).is_empty()
+    let sample = TileSample { assigned: tile_background(scene) }
     for quad in frame.quads {
-        if quad.kind != ui.engine.QUAD_RECT || status_rect(quad.rect) != tile { continue }
+        let box = status_rect(quad.rect)
+        let inside = ui.engine.clip_to(tile, box)
+        if inside.w > 0.0 && inside.h > 0.0 { sample.overlap = true }
+        if quad.kind != ui.engine.QUAD_RECT || box != tile { continue }
         let clip = status_rect(quad.clip)
         assert ui.engine.is_no_clip(clip) || fits_status(clip, tile)
         let fill = std.simd.f16x4.to_array(quad.fill)
         assert fill[3].to_f32() == 1.0
-        return rgb_bits(fill[0], fill[1], fill[2])
+        sample.painted = .Some(rgb_bits(fill[0], fill[1], fill[2]))
     }
-    assert false
-    [0, 0, 0]
+    sample
 }
 
-test "07 A17 B34 B37 the top bar paints the tile before the project title in a draft and a thread" {
+priv fn project_fill(sample: TileSample) -> [u16; 3] {
+    // Distinguish a missing background from a rectangle with the wrong bounds.
+    assert sample.overlap
+    let .Some(fill) = sample.painted else {
+        assert false
+        return [0, 0, 0]
+    }
+    assert fill == sample.assigned
+    fill
+}
+
+priv fn draft_and_thread_tiles() -> (TileSample, TileSample) fails { std.json.Bad } {
     let scene = ui.Scene.open<Message>(SCENE_CAPACITY, BAR_TEST_WIDTH, BAR_TEST_HEIGHT)
     defer scene.close()
     let app = Example {}
@@ -70,12 +104,22 @@ test "07 A17 B34 B37 the top bar paints the tile before the project title in a d
     refresh(mut scene, mut app)
     let draft_frame = bar_frame(scene, app)
     let _ = bar_text(scene, draft_frame, "title", "New thread")
-    let first = project_fill(scene, draft_frame, "project", "PT")
+    let first = project_sample(scene, draft_frame, "project", "PT")
     app.source.history = app.source.history.push(key_at().route())
     refresh(mut scene, mut app)
     let thread_frame = bar_frame(scene, app)
     let _ = bar_text(scene, thread_frame, "title", "Repair gate")
-    assert project_fill(scene, thread_frame, "project", "PT") == first
+    (first, project_sample(scene, thread_frame, "project", "PT"))
+}
+
+test "07 A17 B34 B37 the top bar places the tile letters before the project title in a draft and a thread" {
+    let (first, second) = draft_and_thread_tiles()?
+    assert first.assigned == second.assigned
+}
+
+test "07 A17 B34 B37 the top bar paints the tile before the project title in a draft and a thread" {
+    let (first, second) = draft_and_thread_tiles()?
+    assert project_fill(first) == project_fill(second)
 }
 
 priv fn expect_no_tile(scene: ui.Scene<Message>, frame: ui.engine.FrameBuffers) {
@@ -92,7 +136,7 @@ priv fn expect_no_tile(scene: ui.Scene<Message>, frame: ui.engine.FrameBuffers) 
     }
 }
 
-test "07 A17 B34 the top bar omits the tile without a project title even when a thread title remains" {
+priv fn remove_open_project() -> TileSample fails { std.json.Bad } {
     let scene = ui.Scene.open<Message>(SCENE_CAPACITY, BAR_TEST_WIDTH, BAR_TEST_HEIGHT)
     defer scene.close()
     let app = Example {}
@@ -101,16 +145,25 @@ test "07 A17 B34 the top bar omits the tile without a project title even when a 
     expect_no_tile(scene, bar_frame(scene, app))
     app.source.history = app.source.history.push(key_at().route())
     refresh(mut scene, mut app)
-    let _ = project_fill(scene, bar_frame(scene, app), "Harbor", "HR")
+    let before = project_sample(scene, bar_frame(scene, app), "Harbor", "HR")
     app.source.catalogs[0].projects.clear()
     refresh(mut scene, mut app)
     let frame = bar_frame(scene, app)
     let _ = bar_text(scene, frame, "title", "Repair gate")
     expect_no_tile(scene, frame)
+    before
 }
 
-// Each call closes its scene. Only the encoded fill survives the sidebar restart in this test process.
-priv fn start_sidebar(palette: raktar_ui_base.Palette, title: str, signs: str) -> [u16; 3] fails { std.json.Bad } {
+test "07 A17 B34 the top bar omits the tile without a project title even when a thread title remains" {
+    let _ = remove_open_project()?
+}
+
+test "07 A17 B34 the top bar paints a tile before the project leaves the catalog" {
+    let _ = project_fill(remove_open_project()?)
+}
+
+// Each call closes its scene. Only the sample survives the sidebar restart in this test process.
+priv fn start_sidebar(palette: raktar_ui_base.Palette, title: str, signs: str) -> TileSample fails { std.json.Bad } {
     let scene = ui.Scene.open<Message>(SCENE_CAPACITY, BAR_TEST_WIDTH, BAR_TEST_HEIGHT)
     defer scene.close()
     let app = Example { palette }
@@ -118,20 +171,33 @@ priv fn start_sidebar(palette: raktar_ui_base.Palette, title: str, signs: str) -
     app.source.catalogs[0].projects[0].title = title.clone()
     app.source.history = app.source.history.push(key_at().route())
     refresh(mut scene, mut app)
-    project_fill(scene, bar_frame(scene, app), title, signs)
+    project_sample(scene, bar_frame(scene, app), title, signs)
 }
 
-test "07 A17 B39 a new sidebar scene paints the same project colour in each theme" {
+priv fn check_restart(colour: fn(TileSample) -> [u16; 3]) fails { std.json.Bad } {
     for palette in [raktar_ui_base.light(), raktar_ui_base.dark()] {
-        let before = start_sidebar(palette, "Harbor", "HR")?
-        let other = start_sidebar(palette, "map7 tools", "M7")?
+        let first = start_sidebar(palette, "Harbor", "HR")?
+        let other_project = start_sidebar(palette, "map7 tools", "M7")?
+        let again = start_sidebar(palette, "Harbor", "HR")?
+        let before = colour(first)
+        let other = colour(other_project)
         assert other != before
-        let after = start_sidebar(palette, "Harbor", "HR")?
+        let after = colour(again)
         assert after == before
-        assert start_sidebar(palette, "  harbor  ", "HR")? == before
-        assert start_sidebar(palette, "map7 tools", "M7")? == other
+        assert colour(start_sidebar(palette, "  harbor  ", "HR")?) == before
+        assert colour(start_sidebar(palette, "map7 tools", "M7")?) == other
         let rgb = if palette.theme() is .Dark { HARBOR_DARK } else { HARBOR_LIGHT }
         let expected = raktar_ui_base.color(rgb)
         assert after == rgb_bits(expected.r.to_f16(), expected.g.to_f16(), expected.b.to_f16())
     }
+}
+
+priv fn assigned_fill(sample: TileSample) -> [u16; 3] { sample.assigned }
+
+test "07 A17 B39 a new sidebar scene assigns the same project colour in each theme" {
+    check_restart(assigned_fill)?
+}
+
+test "07 A17 B39 a new sidebar scene paints the same project colour in each theme" {
+    check_restart(project_fill)?
 }

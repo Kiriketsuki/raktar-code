@@ -135,6 +135,32 @@ test "command read and edit cards use distinct request kinds" {
     for kind in ["edit", "delete", "move"] { assert request_kind(kind) == .FileChange }
 }
 
+priv fn approval_worker(mode: raktar_messages.PermissionMode) -> Worker {
+    let worker = mock_worker()
+    worker.phase = .Prompt
+    worker.session.id = "s"
+    worker.permission = mode
+    worker
+}
+
+priv fn check_approval_paths(worker: Worker, expected: Vec<str>, unknown: bool) needs { std.r#test.Asserts } {
+    assert worker.pending.len() == 1 && worker.outbound.is_empty()
+    let pending = worker.pending[0]
+    let card = pending.card
+    let item = worker.items[pending.item]
+    assert pending.record.status == .Pending && pending.record.answer_state == .Live
+    assert card.kind == .FileChange && card.unknown == unknown
+    assert item.item_type == .Request && item.status == .Waiting && item.body.paths_unknown == unknown
+    assert item.body.request_id == .Some(pending.record.request_id.clone())
+    assert worker.observations.any({ event => event is .Activity(row) && row == item })
+    if card.files != expected || item.body.changed_files != expected {
+        let want = std.json.encode(expected)
+        let shown = std.json.encode(card.files)
+        let waiting = std.json.encode(item.body.changed_files)
+        std.r#test.fail_msg("Expected $want. The card shows $shown. The waiting request holds $waiting.")
+    }
+}
+
 test "a checked field can block an edit but cannot supply the only changed path" {
     let only = permission(r#"{"toolCallId":"t","kind":"edit","rawInput":{"newPath":"only"}}"#)?
     let facts = ToolFacts {}
@@ -148,6 +174,11 @@ test "a checked field can block an edit but cannot supply the only changed path"
     let invalid = permission(r#"{"toolCallId":"t","rawInput":{"oldPath":[]}}"#)?
     tool_facts_apply(mut facts, invalid.tool_call)
     assert facts.paths.unknown
+    provide { ProviderHost } {
+        let worker = approval_worker(.AcceptEdits)
+        worker_permission(mut worker, only, at(0), TestPorts {})?
+        check_approval_paths(worker, ["only"], false)
+    }
 }
 
 test "file lists keep changed paths in first seen order and stop at 256" {
@@ -162,6 +193,24 @@ test "file lists keep changed paths in first seen order and stop at 256" {
     assert bounded.changed.len() == 256 && !bounded.unknown
     paths_add(mut bounded, "overflow", true)
     assert bounded.unknown && bounded.changed.len() == 256 && bounded.changed[255] == "file-255"
+    provide { ProviderHost } {
+        let worker = approval_worker(.AcceptEdits)
+        let first = permission(r#"{"toolCallId":"e","kind":"edit","rawInput":{"relativePath":"first"}}"#)?
+        worker_tool(mut worker, first.tool_call, at(0))
+        let locations: Vec<str> = []
+        let expected: Vec<str> = ["first"]
+        for name in bounded.changed {
+            locations.push("{\"path\":\"$name\"}")
+            if expected.len() < PATH_LIMIT { expected.push(name.clone()) }
+        }
+        let list = std.text.join(locations, ",")
+        let request = permission("{\"toolCallId\":\"e\",\"locations\":[$list]}")?
+        worker_permission(mut worker, request, at(1), TestPorts {})?
+        assert worker.items[0].body.changed_files == bounded.changed
+        assert worker.pending.len() == 1 && worker.pending[0].card.files.len() == PATH_LIMIT
+        assert worker.pending[0].card.files[0] == "first"
+        check_approval_paths(worker, expected, true)
+    }
 }
 
 test "the unreadable call limit sticks to a worker and includes the next turn" {

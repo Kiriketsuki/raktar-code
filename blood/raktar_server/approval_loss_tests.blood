@@ -1,0 +1,228 @@
+namespace raktar_server
+
+@derive(Copy, Eq)
+priv enum AgentLoss { Disconnect, Exit }
+
+// The scripted peer can exit but cannot close just its output. Keep stdin open through the exit check.
+priv fn loss_peer() -> str {
+    """
+import json, os, sys, time
+from pathlib import Path
+
+gate = Path(sys.argv[1])
+models = [{"modelId": name, "name": name} for name in ("small", "large")]
+replies = {
+    "initialize": {"protocolVersion": 1, "agentCapabilities": {"mcpCapabilities": {"http": True}}},
+    "session/new": {"sessionId": "s", "models": {"currentModelId": "small", "availableModels": models}},
+}
+for line in sys.stdin:
+    call = json.loads(line)
+    method = call["method"]
+    if method == "session/prompt":
+        pid = str(os.getpid())
+        gate.with_suffix(".pid").write_text(pid)
+        tool = {"toolCallId": "held", "kind": "execute", "rawInput": {"command": "echo held"}}
+        params = {"sessionId": "s", "options": $ALLOW_ONCE, "toolCall": tool}
+        print(json.dumps({"jsonrpc": "2.0", "id": "held", "method": "session/request_permission", "params": params}))
+        while not gate.exists():
+            time.sleep(0.01)
+        if sys.argv[2] == "exit":
+            os._exit(7)
+        with gate.with_suffix(".closed").open("w") as proof:
+            os.close(1)
+            proof.write(pid)
+        sys.stdin.read()
+        break
+    if "id" in call:
+        print(json.dumps({"jsonrpc": "2.0", "id": call["id"], "result": replies.get(method, {})}))
+"""
+}
+
+priv fn loss_snapshot(port: u16, token: str) -> ApprovalProjection needs { ClientHost }
+    fails { std.Malformed, std.json.Bad, http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError }
+{
+    let socket = open_socket(port, pass_for(port, token)?)?
+    defer socket.abort()
+    subscribe(mut socket, "thread", "state", APPROVAL_SUB)?
+    let raw = receive(mut socket, .Snapshot, "thread", "state")?
+    let _ = receive(mut socket, .Marker, "thread", "state")?
+    let state = std.json.decode<LargeApprovalSnapshot>(raw)?.projection
+    let history = reply(get(port, "/v1/threads/thread/history", token)?)?
+    assert std.json.decode<ThreadHistory>(history.payload)?.items == state.items
+    state
+}
+
+@derive(Eq)
+priv struct WatchedApproval {
+    request: raktar_messages.RequestRecord,
+    row: raktar_messages.ActivityItemRecord,
+}
+
+priv fn watched_approval(state: ApprovalProjection) -> WatchedApproval {
+    assert state.runs.len() == 1 && state.attempts.len() == 1 && state.requests.len() == 1
+    let run = state.runs[0]
+    let attempt = state.attempts[0]
+    let request = state.requests[0]
+    assert request.thread_id == state.thread.thread_id && request.kind == .Command
+    assert request.decision.is_none() && request.provider_turn_id.is_some()
+    assert run.current_attempt == .Some(attempt.attempt_id.clone()) && attempt.run_id == run.run_id
+    let rows = [item.clone() for item in state.items if item.item_type == .Request]
+    assert rows.len() == 1 && rows[0].body.request_id == .Some(request.request_id.clone())
+    assert rows[0].thread_id == request.thread_id && rows[0].body.request_kind == .Some(.Command)
+    assert rows[0].run_id == .Some(run.run_id.clone()) && rows[0].attempt_id == run.current_attempt
+    assert rows[0].body.text == .Some("echo held")
+    WatchedApproval { request: request.clone(), row: rows[0].clone() }
+}
+
+priv fn waiting_for_loss(mut socket: raktar_transport.WebSocketClient, port: u16, token: str) -> WatchedApproval
+    needs { ClientHost } fails { std.Malformed, std.json.Bad, http.WsConnError, raktar_messages.CodecError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError }
+{
+    let turn: Option<str> = .None
+    let opened: Option<raktar_messages.RequestRecord> = .None
+    for _ in 0..APPROVAL_EVENTS {
+        let event = approval_event(mut socket)?
+        if event is .TurnChanged(current) {
+            assert current.status == .Running && turn.is_none()
+            turn = .Some(current.turn_id.clone())
+        }
+        if event is .RequestOpened(request) {
+            assert opened.is_none() && turn.is_some() && request.provider_turn_id == turn
+            opened = .Some(request.clone())
+        }
+        if event is .ActivityItemUpdated(item) && item.item_type == .Request {
+            let state = loss_snapshot(port, token)?
+            let waiting = watched_approval(state)
+            let request = waiting.request
+            assert opened == .Some(request.clone()) && item == waiting.row && item.status == .Waiting
+            assert request.status == .Pending && request.answer_state == .Live && request.resolved_at.is_none()
+            let .Some(mark) = state.thread.pending_request else { fail invalid() }
+            assert mark.request_id == request.request_id && mark.kind == request.kind && mark.created_at == request.created_at
+            assert state.thread.status == .Running && state.runs[0].status == .Running && state.runs[0].completed_at.is_none()
+            assert state.attempts[0].status == .Running && state.attempts[0].completed_at.is_none()
+            return waiting
+        }
+    }
+    fail invalid()
+}
+
+priv fn loss_updates(mut socket: raktar_transport.WebSocketClient, waiting: WatchedApproval) -> WatchedApproval
+    needs { ClientHost } fails { http.WsConnError, raktar_wire.ErrorPayload, std.json.Bad, raktar_messages.CodecError }
+{
+    let request: Option<raktar_messages.RequestRecord> = .None
+    let row: Option<raktar_messages.ActivityItemRecord> = .None
+    let ended = false
+    for _ in 0..APPROVAL_EVENTS {
+        let event = approval_event(mut socket)?
+        if event is .RequestExpired(record) | .RequestCancelled(record) {
+            assert request.is_none() && record.request_id == waiting.request.request_id
+            request = .Some(record.clone())
+        }
+        if event is .ActivityItemUpdated(item) && item.item_type == .Request {
+            assert row.is_none() && item.item_id == waiting.row.item_id
+            row = .Some(item.clone())
+        }
+        if event is .TurnChanged(turn) {
+            assert !ended && turn.status == .Failed && waiting.row.attempt_id == .Some(turn.attempt_id.clone())
+            assert waiting.request.provider_turn_id == .Some(turn.turn_id.clone())
+            ended = true
+        }
+        if event is .ThreadStatusChanged(thread) && thread.status == .Failed {
+            assert ended && thread.thread_id == waiting.request.thread_id
+            let .Some(last) = request else { fail invalid() }
+            let .Some(item) = row else { fail invalid() }
+            return WatchedApproval { request: last.clone(), row: item.clone() }
+        }
+    }
+    fail invalid()
+}
+
+priv fn ended_approval(state: ApprovalProjection, waiting: WatchedApproval, loss: AgentLoss) -> WatchedApproval {
+    let ended = watched_approval(state)
+    assert state.thread.status == .Failed && state.thread.pending_request.is_none()
+    assert state.runs[0].status == .Failed && state.runs[0].completed_at.is_some()
+    assert state.attempts[0].status == .Failed && state.attempts[0].completed_at.is_some()
+    let request = ended.request
+    let original = waiting.request
+    assert request.request_id == original.request_id && request.provider_turn_id == original.provider_turn_id
+    assert request.turn_step_id == original.turn_step_id && request.created_at == original.created_at
+    assert request.status != .Pending && request.resolved_at.is_some()
+    assert ended.row.item_id == waiting.row.item_id && ended.row.body == waiting.row.body
+    assert ended.row.run_id == waiting.row.run_id && ended.row.attempt_id == waiting.row.attempt_id
+    assert !state.items.any({ item => item.status == .Waiting })
+    let errors = [item.clone() for item in state.items if item.item_type == .Error]
+    assert errors.len() == 1 && errors[0].status == .Failed && errors[0].body.error_code == .Some("transport")
+    assert errors[0].run_id == ended.row.run_id && errors[0].attempt_id == ended.row.attempt_id
+    let detail = if loss == .Exit { "Exit code 7." } else { "The agent connection failed." }
+    assert errors[0].body.text is .Some(text) && text.contains(detail)
+    ended
+}
+
+priv fn loss_status(result: WatchedApproval) -> str {
+    "request ${std.json.encode(result.request.status)}, row ${std.json.encode(result.row.status)}"
+}
+
+priv fn check_agent_loss(loss: AgentLoss, updates: WatchedApproval, live: WatchedApproval, saved: WatchedApproval)
+    needs { std.sys.Stdio, std.r#test.Asserts }
+{
+    let detail = "Stream ${loss_status(updates)}. Live ${loss_status(live)}. After restart ${loss_status(saved)}."
+    let same = updates == live && live == saved
+    if loss == .Exit {
+        std.sys.Stdio.eprintln("Agent exit 7. $detail")
+        std.r#test.assert_msg(same && live.request.status == .Cancelled && live.row.status == .Cancelled,
+            "Exit 7 should cancel the request and its row. $detail")
+    } else {
+        std.r#test.assert_msg(same && live.request.status == .Expired && live.row.status == .Failed,
+            "Loss of the live agent connection should expire the request and fail its row. $detail")
+    }
+}
+
+priv fn exercise_loss(loss: AgentLoss) needs { Integration, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_host.HostError, raktar_crypto.StartupError,
+        http.WsConnError, raktar_wire.ErrorPayload, raktar_messages.CodecError, raktar_transport.ListenError,
+        raktar_transport.ClientError }
+{
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let script = dir.join("agent.py")?
+    let gate = dir.join("release")?
+    std.sys.write_text(script, loss_peer())?
+    let name = if std.os.target() is .Windows { "python.exe" } else { "python3" }
+    let .Some(python) = std.sys.which(name, .BinaryOnly) else { fail std.sys.io(.NotFound, name) }
+    let mode = if loss == .Exit { "exit" } else { "disconnect" }
+    let port = test_port()?
+    let child = launch_server(dir.path(), port)?
+    defer child.dispose()?
+    let token = desktop(port)?
+    register_project(port, token, dir.path())?
+    configure_peer(port, token, python, ["-I", "-u", script, gate.clone(), mode.clone()])?
+    create_dialog(port, token)?
+    let socket = open_socket(port, pass_for(port, token)?)?
+    defer socket.abort()
+    let _ = watch_approval(mut socket)?
+    prompt(port, token)?
+    let waiting = waiting_for_loss(mut socket, port, token)?
+    let pid = std.sys.Fs.read_text("$gate.pid")?
+    assert raktar_host.owner_alive(std.num.parse_u64(pid) ?? 0)?
+    std.sys.write_text(gate, mode)?
+    let updates = loss_updates(mut socket, waiting)?
+    if loss == .Disconnect { assert std.sys.Fs.read_text("$gate.closed")? == pid }
+    let live = ended_approval(loss_snapshot(port, token)?, waiting, loss)
+    stop_child(mut child, dir.path())?
+    let next = test_port()?
+    let restarted = launch_server(dir.path(), next, false)?
+    defer restarted.dispose()?
+    let saved = ended_approval(loss_snapshot(next, token)?, waiting, loss)
+    stop_child(mut restarted, dir.path())?
+    check_agent_loss(loss, updates, live, saved)
+}
+
+@timeout(secs: 120)
+test "server spec05_b12_e4 spec12_b18 exit 7 cancels a waiting approval and its row across restart" {
+    provide { Integration } { exercise_loss(.Exit)? }
+}
+
+@timeout(secs: 120)
+test "server spec05_b41 spec12_b18 losing a live agent connection expires the approval across restart" {
+    provide { Integration } { exercise_loss(.Disconnect)? }
+}

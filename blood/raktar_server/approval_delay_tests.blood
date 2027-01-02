@@ -1,0 +1,110 @@
+namespace raktar_server
+
+// A worker that starts closing this late has already spent its entire reply budget.
+priv const STORE_DELAY_NS: u64 = 3_600_000_000
+priv const WAL_WRITE_SLOT: u64 = 120
+priv const CHOICE_ID: str = "approved"
+
+priv layer NoShutdownId: std.sys.Random {
+    fn bytes(_count: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: std.os.EIO }
+    }
+}
+
+test "an idle stop needs no random cancellation ID" {
+    provide { ServerHost, AddressLookup.Empty } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let service = test_service(dir.path())?
+        defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+        provide { NoShutdownId } { assert save_cancellations(mut service) }
+    }
+}
+
+priv struct ApprovalCase {
+    home: str,
+    port: u16,
+    peer: str,
+    log: str,
+}
+
+priv fn approval_case(home: str) -> ApprovalCase needs { std.sys.Net, std.sys.Env }
+    fails { raktar_transport.ListenError, raktar_wire.ErrorPayload } {
+    let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+    ApprovalCase { home: home.clone(), port: test_port()?, peer, log: std.path.join(home, "peer.jsonl") }
+}
+
+priv fn open_pair(c: ApprovalCase) -> (str, ApprovalSnapshot) needs { ClientHost, raktar_crypto.Crypto, std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_crypto.StartupError, raktar_messages.CodecError,
+        http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let token = desktop(c.port)?
+    let script = std.path.join(c.home, "pair.json")
+    std.sys.write_text(script, approval_script())?
+    register_project(c.port, token, c.home)?
+    configure_peer(c.port, token, c.peer, ["--script", script.clone(), "--log", c.log.clone()])?
+    create_dialog(c.port, token)?
+    wait_for_approvals(c.port, token)?
+    let before = approval_snapshot(c.port, token)?
+    assert before.projection.requests.len() == APPROVAL_COUNT
+    for item in before.projection.requests { assert item.status == .Pending }
+    (token, before)
+}
+
+priv struct PeerResults {
+    selected: u64 = 0,
+    cancelled: u64 = 0,
+    replies: u64 = 0,
+    closed: bool = false,
+}
+
+priv fn peer_results(path: str) -> PeerResults needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let raw = std.sys.Fs.read_text(path)?
+    defer std.text.zeroize(mut raw)
+    let result = PeerResults {}
+    let prompted = false
+    for line in raw.lines() {
+        if line.contains("session/prompt") { prompted = true }
+        if !prompted { continue }
+        if line.contains("session/close") { result.closed = true }
+        if line.contains(r#""id":"permission-"#) { result.replies += 1 }
+        if line.contains(r#""id":"permission-1""#) && line.contains(r#""outcome":"selected""#) &&
+            line.contains(r#""optionId":"allow""#) { result.selected += 1 }
+        if line.contains(r#""id":"permission-2""#) && line.contains(r#""outcome":"cancelled""#) { result.cancelled += 1 }
+    }
+    result
+}
+
+// Only Linux uses a shared WAL index. Hold its actual writer byte in a separate process from the server.
+@target(os: "linux")
+@timeout(secs: 120)
+test "03 E6 and 05 B214 a live agent closes during contention on the WAL writer slot" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let c = approval_case(dir.path())?
+        let child = launch_server(c.home, c.port)?
+        defer child.dispose()?
+        let (token, before) = open_pair(c)?
+        assert !peer_results(c.log)?.closed
+        let files = raktar_runtime.state_home(c.home)?
+        let fd = std.sys.Fs.open(files.shm, .ReadWriteNoFollow)?
+        defer std.sys.Fs.close(move fd)?
+        std.sys.Fs.lock(fd, .RangeExclusive { start: WAL_WRITE_SLOT, len: 1 })?
+        let limit = raktar_host.Shutdown.start()
+        send_line(mut child, r#"{"kind":"stop_request"}"#)?
+        raktar_host.sleep_ns(STORE_DELAY_NS)
+        let waiting = child.try_wait()?.is_none()
+        let peer = peer_results(c.log)?
+        std.sys.Fs.lock(fd, .RangeUnlock { start: WAL_WRITE_SLOT, len: 1 })?
+        wait_stopped(mut child, c.home, limit)?
+        let next = test_port()?
+        let restarted = launch_server(c.home, next, false)?
+        defer restarted.dispose()?
+        let after = approval_snapshot(next, token)?
+        check_approval_rows(before.projection, after.projection, .Cancelled)
+        check_recovered_work(before.projection, after.projection)
+        stop_child(mut restarted, c.home)?
+        assert waiting
+        assert peer.closed
+    }
+}

@@ -90,6 +90,11 @@ priv fn stop_child(mut child: raktar_host.Child, home: str)
     needs { raktar_host.ProcessHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, raktar_host.HostError } {
     let limit = raktar_host.Shutdown.start()
     send_line(mut child, r#"{"kind":"stop_request"}"#)?
+    wait_stopped(mut child, home, limit)?
+}
+
+priv fn wait_stopped(mut child: raktar_host.Child, home: str, limit: raktar_host.Shutdown)
+    needs { raktar_host.ProcessHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, raktar_host.HostError } {
     let status = child.wait_until(limit.end)?
     if !(status is .Code(0)) {
         let _ = child.drain_stderr()?

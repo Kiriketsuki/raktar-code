@@ -48,6 +48,7 @@ priv fn gated_end(home: str, mode: str, id: str)
 
 priv fn gate_prompt(home: str, mode: str, id: str)
     needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, raktar_host.HostError } {
+    if mode is "accepted" | "closing" | "wait-result" | "wait-exit" { return boundary_prompt(home, mode, id)? }
     if mode is "grace" | "interrupt" { gate_tool()? }
     if mode is "live" | "disconnect" | "stop-exit" | "old-exit" | "grace" | "interrupt" | "write" {
         for i in 1..(APPROVAL_COUNT + 1) { gate_permission(i)? }
@@ -106,6 +107,8 @@ priv fn run_gated_peer(home: str) needs { ServerHost }
         if method == "session/cancel" && running.take() is .Some(prompt_id) {
             gate_reply(prompt_id, r#"{"stopReason":"cancelled"}"#)?
         }
+        // In this order the second permission cannot reach the worker until close has begun.
+        if mode == "closing" && method.is_empty() && line.contains(r#""id":"permission-1""#) { gate_permission(2)? }
         if method.is_empty() || request.get_view("id").is_none() { continue }
         let id = request.get("id")?.encode()
         match method {

@@ -1,0 +1,149 @@
+namespace raktar_server
+
+priv const WAIT_RELEASE: str = "reply-during-wait"
+
+priv fn boundary_prompt(home: str, mode: str, id: str)
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, raktar_host.HostError } {
+    gate_permission(1)?
+    if mode == "closing" { return }
+    wait_gate(home, GATED_RELEASE)?
+    if mode != "accepted" { std.sys.Fs.close(std.os.from_raw(PEER_STDIN))? }
+    gate_permission(2)?
+    std.sys.write_text(std.path.join(home, GATED_WRITTEN), "sent")?
+    if mode == "accepted" { return }
+    wait_gate(home, WAIT_RELEASE)?
+    if mode == "wait-result" { gate_reply(id, r#"{"stopReason":"end_turn"}"#)? }
+    std.sys.Process.exit(7)
+}
+
+priv fn boundary_agent(mut service: Service, c: ApprovalCase, mode: str) -> u64
+    needs { ServerHost, std.r#test.Asserts }
+    fails { raktar_wire.ErrorPayload, std.sys.IoError, raktar_queries.QueryError } {
+    let .Some(selector) = std.sys.Env.arg(0) else { fail invalid() }
+    std.sys.write_text(c.log, "")?
+    service.wait.flag.value.with_mutex { state => state.accepting = true }
+    queue_start(mut service, c.home, .{
+        provider_id: LOCAL, executable: std.sys.Process.self_path()?, arguments: [selector],
+        variables: [
+            .{ name: GATED_PEER, sensitive: false, value: .Some(c.home.clone()) },
+            .{ name: GATED_MODE, sensitive: false, value: .Some(mode.clone()) },
+        ],
+    })?
+    let limit = raktar_host.Deadline.after(START_NS)
+    while service.agents[0].worker.pending.is_empty() {
+        if limit.is_expired() { fail invalid() }
+        poll_workers(mut service)
+        assert service.agents.len() == 1 && !service.log.fatal
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    let saved = wait_snapshot(mut service)?
+    assert saved.requests.len() == 1 && saved.requests[0] == service.agents[0].worker.pending[0].record
+    let .Some(pid) = service.agents[0].pid() else { fail invalid() }
+    pid
+}
+
+priv fn release_second(home: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.write_text(std.path.join(home, GATED_RELEASE), "send")?
+    wait_gate(home, GATED_WRITTEN)?
+}
+
+@derive(Copy, Eq)
+priv enum PermissionCut { BeforePublish, DuringPublish, InClose }
+
+// Run the same poll as the backend and stop exactly between acceptance and publication.
+priv fn stage_permission(mut service: Service, home: str, cut: PermissionCut)
+    needs { ServerHost, std.r#test.Asserts }
+    fails { std.sys.IoError, raktar_provider.ProviderError, raktar_queries.QueryError, raktar_wire.ErrorPayload } {
+    if cut == .InClose { return }
+    release_second(home)?
+    service.agents[0].poll_interruptible(0, mut service.keys, { => false }, true)?
+    let worker = service.agents[0].worker
+    assert worker.phase == .Prompt && worker.busy() && worker.pending.len() == APPROVAL_COUNT
+    assert worker.pending[1].record.status == .Pending && worker.pending[1].record.answer_state == .Live
+    assert worker.pending[1].record.provider_turn_id == worker.pending[0].record.provider_turn_id
+    assert wait_snapshot(mut service)?.requests.len() == 1
+}
+
+priv fn close_at_cut(mut service: Service, cut: PermissionCut, limits: raktar_host.Shutdown)
+    needs { ServerHost, std.r#test.Asserts } fails { raktar_wire.ErrorPayload } {
+    let flag = share_switch(service.wait.flag)
+    defer release_switch(move flag)
+    stop_switch(flag, limits, true)
+    assert get_switch(flag).finishing_writes
+    if cut == .DuringPublish {
+        // Stop can also win after the busy check in poll_agent but before the first observation.
+        let .Some(current) = service.attempts.lookup_str("t0") else { fail invalid() }
+        publish_observations(mut service, 0, mut current)?
+        service.attempts.insert("t0", move current)
+    } else { assert poll_agent(mut service, 0)? }
+    assert finish_exits(mut service, flag)
+    assert finish_approvals(mut service, flag)
+}
+
+priv fn retained_permissions(view_: raktar_queries.ThreadSnapshot, accepted: [raktar_messages.RequestRecord]) {
+    assert view_.requests.len() == accepted.len() && view_.thread.pending_request.is_none()
+    for i in 0..accepted.len() {
+        let original = accepted[i]
+        let .Some(row) = view_.requests.find({ r => r.request_id == original.request_id }) else {
+            assert false
+            return
+        }
+        assert row.status == .Cancelled && row.resolved_at.is_some() && row.decision.is_none()
+        assert row.provider_turn_id == original.provider_turn_id && row.turn_step_id == original.turn_step_id
+        let items = [item.clone() for item in view_.items if item.item_id == row.turn_step_id]
+        assert items.len() == 1 && items[0].status == .Cancelled
+        assert items[0].body.request_id == .Some(row.request_id.clone()) && items[0].body.text == .Some("Run ${i + 1}")
+    }
+}
+
+priv fn permission_cut(cut: PermissionCut) needs { ServerHost, std.r#test.Asserts }
+    fails { std.sys.IoError, raktar_host.HostError, std.json.Bad, std.NotFound, std.Malformed, raktar_transport.ListenError,
+        raktar_runtime.Failure, raktar_engine.EngineError, raktar_provider.ProviderError, raktar_queries.QueryError,
+        raktar_wire.ErrorPayload } {
+    if std.sys.Env.var(GATED_PEER) is .Some(home) { return run_gated_peer(home)? }
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let c = approval_case(dir.path())?
+    let limits = raktar_host.Shutdown.start()
+    let (accepted, saved, agent, start) = {
+        let service = test_service(c.home)?
+        defer { assert stop_service(move service, limits) }
+        let mode = if cut == .InClose { "closing" } else { "accepted" }
+        let pid = boundary_agent(mut service, c, mode)?
+        stage_permission(mut service, c.home, cut)?
+        let rows = [p.record.clone() for p in service.agents[0].worker.pending]
+        let began = raktar_host.now_ns()
+        limits = raktar_host.Shutdown.at(began)
+        close_at_cut(mut service, cut, limits)?
+        (rows, wait_snapshot(mut service)?, pid, began)
+    }
+    let elapsed = raktar_host.now_ns() - start
+    assert elapsed < STOP_LIMIT_NS && !raktar_host.owner_alive(agent)?
+    let peer = peer_results(c.log)?
+    let reopened = test_service(c.home)?
+    defer { assert stop_service(move reopened, raktar_host.Shutdown.start()) }
+    let after = wait_snapshot(mut reopened)?
+    let name = match cut { .BeforePublish => "accepted", .DuringPublish => "publishing", .InClose => "closing" }
+    let rows = "accepted=${accepted.len()} saved=${saved.requests.len()} reopened=${after.requests.len()}"
+    stop_report(name, "elapsed_ns=$elapsed $rows replies=${peer.replies} agent=gone")?
+    assert peer.replies == APPROVAL_COUNT && peer.first_cancelled == 1 && peer.cancelled == 1
+    retained_permissions(saved, accepted)
+    retained_permissions(after, accepted)
+    assert after.runs[0].status == .Cancelled && after.attempts[0].status == .Cancelled
+    assert raktar_queries.read_thread_history(projections(mut reopened)?, "t0", .None)?.items == after.items
+}
+
+@timeout(secs: 90)
+test "12 B16 an accepted permission survives Stop before the backend takes the poll" {
+    provide { ServerHost } { permission_cut(.BeforePublish)? }
+}
+
+@timeout(secs: 90)
+test "12 B18 Stop during publication retains both accepted prompts in history" {
+    provide { ServerHost } { permission_cut(.DuringPublish)? }
+}
+
+@timeout(secs: 90)
+test "05 B197 a permission first sent during close gets a reply without a card" {
+    provide { ServerHost } { permission_cut(.InClose)? }
+}

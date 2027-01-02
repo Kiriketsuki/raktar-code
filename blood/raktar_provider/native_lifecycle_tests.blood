@@ -101,7 +101,7 @@ test "expired credentials restart only agents that can recover the session" {
     }
 }
 
-test "a user answer resolves exactly one request and does not grant an always option" {
+test "provider spec12_a11_b22 the live prompt has no deadline and an answer resolves only one request" {
     provide { ProviderHost } {
         let dir = peer_dir()?
         defer dir.close()?
@@ -112,6 +112,8 @@ test "a user answer resolves exactly one request and does not grant an always op
             defer agent.dispose(mut ports)?
             agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
             drive(mut agent, mut ports, { worker => !worker.pending.is_empty() })?
+            assert agent.worker.phase == .Prompt && agent.worker.waiting.is_some()
+            assert agent.worker.deadline.is_none() && agent.worker.stop_at.is_none()
             let id = agent.worker.pending[0].record.request_id.clone()
             let request = raktar_messages.AnswerRequest { request_id: id, decision: .Decline }
             agent.worker.answer(request, Time.now())?

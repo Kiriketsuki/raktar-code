@@ -1,0 +1,167 @@
+namespace raktar_server
+
+priv const FOLDER_RIGHTS: u16 = 0o777
+
+priv fn edit_permission(call: str) -> str {
+    """
+    {"method":"session/request_permission",
+     "params":{"sessionId":"{session}","toolCall":$call,"options":[
+       {"optionId":"allow","name":"Allow once","kind":"allow_once"},
+       {"optionId":"reject","name":"Reject once","kind":"reject_once"}
+     ]},
+     "on":{"option:allow":[{"text":"Allowed"}],"option:reject":[{"text":"Declined"}]}}
+    """
+}
+
+priv fn input_edit(id: str, input: str) -> str {
+    edit_permission("""
+        {"toolCallId":"$id","kind":"edit","title":"Edit","rawInput":$input}
+        """)
+}
+
+priv fn location_edit(id: str, line: str) -> str {
+    let request = edit_permission("{\"toolCallId\":\"$id\"}")
+    """
+    {"update":{"sessionUpdate":"tool_call","toolCallId":"$id","kind":"edit","title":"Edit",
+               "locations":[{"path":"files/a.txt"}]}},
+    {"update":{"sessionUpdate":"tool_call_update","toolCallId":"$id",
+               "locations":[{"path":"files/a.txt","line":$line}]}},
+    $request
+    """
+}
+
+@derive(std.Json)
+priv struct EditProjection { thread: raktar_messages.ThreadRecord }
+
+@derive(std.Json)
+priv struct EditSnapshot { projection: EditProjection }
+
+priv fn send_edit(port: u16, token: str, mut socket: raktar_transport.WebSocketClient, id: str)
+    needs { ClientHost } fails { std.Malformed, std.json.Bad, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    subscribe(mut socket, "thread", "edits", r#"{"thread_id":"thread","wait_for_marker":true}"#)?
+    let snapshot = receive(mut socket, .Snapshot, "thread", "edits")?
+    let thread = std.json.decode<EditSnapshot>(snapshot)?.projection.thread
+    assert thread.permission_mode == .AcceptEdits && thread.pending_request.is_none()
+    let _ = receive(mut socket, .Marker, "thread", "edits")?
+    let input = client_command(id, .SendMessage {
+        thread_id: "thread", message_id: id.clone(), text: "Edit the file", delivery: .Automatic,
+    })?
+    let _ = command(port, token, "send-message", input, id)?
+}
+
+priv fn check_edit_turn(port: u16, token: str, ask: bool)
+    needs { ClientHost } fails { std.Malformed, std.json.Bad, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let socket = open_socket(port, pass_for(port, token)?)?
+    defer socket.abort()
+    let id = if ask { "review-edit" } else { "valid-edit" }
+    send_edit(port, token, mut socket, id)?
+    let request = ""
+    let answered = false
+    let resolved = false
+    let reply_seen = false
+    for _ in 0..MAX_TURN_UPDATES {
+        let raw = receive(mut socket, .Update, "thread", "edits")?
+        let event = raktar_messages.decode_event(std.json.decode<TurnUpdate>(raw)?.event)?
+        assert event.stream == "thread"
+        if event.payload is .RequestOpened(record) {
+            assert ask && request.is_empty() && !record.request_id.is_empty()
+            assert record.thread_id == "thread" && record.kind == .FileChange
+            assert record.status == .Pending && record.answer_state == .Live && record.decision.is_none()
+            request = record.request_id.clone()
+        }
+        if event.payload is .ActivityItemUpdated(item) && item.item_type == .Request && item.status == .Waiting {
+            assert !answered && !request.is_empty() && item.body.request_id == .Some(request.clone())
+            assert item.thread_id == "thread" && item.body.request_kind == .Some(.FileChange)
+            let answer = client_command("decline", .AnswerRequest {
+                thread_id: "thread", request_id: request.clone(), decision: .Decline,
+            })?
+            let _ = command(port, token, "answer-approval-request", answer, "decline")?
+            answered = true
+        }
+        if event.payload is .RequestResolved(record) {
+            assert answered && !resolved && record.request_id == request && record.decision == .Some(.Decline)
+            resolved = true
+        }
+        if event.payload is .ActivityItemUpdated(item) && item.item_type == .Message && item.body.role == .Some(.Assistant) {
+            let expected = if ask { "Declined" } else { "Allowed" }
+            reply_seen = item.body.text == .Some(expected)
+        }
+        if event.payload is .RunStatusChanged(run) && run.user_message_id == id {
+            assert !(run.status is .Failed | .Cancelled | .Interrupted)
+            if run.status != .Completed { continue }
+            assert resolved == ask && reply_seen
+            return
+        }
+    }
+    fail invalid()
+}
+
+priv fn check_edit_pair(control: str, change: str, restrict_folder: bool = false) needs { Integration }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_host.HostError, raktar_crypto.StartupError,
+        raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError, raktar_wire.ErrorPayload,
+        raktar_transport.ClientError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let project = dir.join("project")?
+    let folder = std.path.join(project, "files")
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text(std.path.join(folder, "a.txt"), "original")?
+    std.sys.write_text(std.path.join(folder, "b.txt"), "other")?
+    let script = dir.join("edits.json")?
+    std.sys.write_text(script, """
+        {"turns":[{"messages":[$control]},{"messages":[$change]}]}
+        """)?
+    let port = test_port()?
+    let child = launch_server(dir.path(), port)?
+    defer child.dispose()?
+    let token = desktop(port)?
+    let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+    register_project(port, token, project)?
+    configure_peer(port, token, peer, ["--script", script])?
+    let thread = client_command("new", .CreateThread {
+        thread_id: .Some("thread"), project_id: "p", title: "Edits", provider_id: "local", model: "small",
+        permission_mode: .AcceptEdits, work_style: .NormalWork, first_message: .None,
+    })?
+    let _ = command(port, token, "create-thread", thread, "new")?
+    check_edit_turn(port, token, false)?
+    if restrict_folder {
+        // Keep the descriptor open so cleanup can restore the directory after it loses all rights.
+        let fd = std.sys.Fs.open(folder, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close(move fd)?
+        let original = std.sys.Fs.lstat(folder)?.mode & FOLDER_RIGHTS
+        defer std.sys.set_file_mode(fd, original.to_u32())?
+        std.sys.set_file_mode(fd, 0o000)?
+        assert (std.sys.Fs.lstat(folder)?.mode & FOLDER_RIGHTS) == 0
+        check_edit_turn(port, token, true)?
+    } else {
+        check_edit_turn(port, token, true)?
+    }
+    stop_child(mut child, dir.path())?
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "server spec05_a69_b189_b192 Accept edits asks after the project folder loses all rights" {
+    provide { Integration } {
+        let input = r#"{"path":"files/a.txt"}"#
+        check_edit_pair(input_edit("open", input), input_edit("closed", input), true)?
+    }
+}
+
+@timeout(secs: 120)
+test "server spec05_a71_b190_b191_b194 Accept edits asks for a list in newPath beside an inside path" {
+    provide { Integration } {
+        let control = input_edit("single", r#"{"path":"files/a.txt","newPath":"files/b.txt"}"#)
+        let change = input_edit("list", r#"{"path":"files/a.txt","newPath":["files/b.txt"]}"#)
+        check_edit_pair(control, change)?
+    }
+}
+
+@timeout(secs: 120)
+test "server spec05_a75_b191_b200_b201 Accept edits asks by ID after a text line in a location update" {
+    provide { Integration } {
+        check_edit_pair(location_edit("number", "1"), location_edit("text", "\"1\""))?
+    }
+}

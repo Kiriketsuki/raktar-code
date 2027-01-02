@@ -18,6 +18,25 @@ test "the detail cuts one unit from the middle at 100001 and preserves the exact
     src.timeline.items[0].body.text = .Some("${head}x$tail")
     state.refresh(src)
     check_cut(state.rows[0].detail, head, tail, 1)
+
+    let change = source("run 𐐀\nend", "file_change")?
+    let start = std.text.repeat("𐐀", 50_001)
+    let middle = std.text.repeat("x", 75_000)
+    let end = std.text.repeat("x\r", 4_000)
+    change.timeline.items[0].body.changed_files = ["first", "$start$end"]
+    change.timeline.items[0].body.paths_unknown = true
+    state.refresh(change)
+    assert state.rows[0].detail == raktar_view.safe_text("first\n$start$end\nrun 𐐀\nend")
+    change.timeline.items[0].body.input = std.json.decode<std.json.Value>(r#"{"omitted_path_units":75000}"#)?
+    state.refresh(change)
+    let full = raktar_view.safe_text("first\n$start$middle$end\nrun 𐐀\nend")
+    let row = state.rows[0]
+    assert row.paths_unknown && row.actions == .Enabled
+    std.r#test.assert_msg(row.detail == full,
+        "Expected ${full.hidden_units} hidden units on the waiting row. Found ${row.detail.hidden_units}.")
+    change.timeline.items[0].status = .Completed
+    state.refresh(change)
+    assert state.rows[0].detail == full && state.rows[0].state == .Completed
 }
 
 test "both UTF 16 cut edges omit whole supplementary characters" {

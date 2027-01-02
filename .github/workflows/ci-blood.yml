@@ -258,7 +258,7 @@ jobs:
           run_exact 16 raktar_interfaces
           run_exact 129 raktar_onboarding
           export RAKTAR_PROVIDER_REPORT="$RUNNER_TEMP/provider-cases.txt"
-          run_exact 147 raktar_provider
+          run_exact 150 raktar_provider
           cat "$RAKTAR_PROVIDER_REPORT"
           grep -Fx "Passed 480 of 480 approval cases." "$RAKTAR_PROVIDER_REPORT"
       - name: Check the tool helper over pipes and loopback HTTP on Linux
@@ -693,7 +693,7 @@ jobs:
           Test-BloodPackage raktar_interfaces 16 $true
           Test-BloodPackage raktar_onboarding 129 $true
           $env:RAKTAR_PROVIDER_REPORT = Join-Path $env:RUNNER_TEMP 'provider-cases.txt'
-          Test-BloodPackage raktar_provider 146 $true
+          Test-BloodPackage raktar_provider 149 $true
           $report = Get-Content -LiteralPath $env:RAKTAR_PROVIDER_REPORT
           $report
           if ($report -cne 'Passed 496 of 496 approval cases.') { throw 'Incomplete approval suite' }

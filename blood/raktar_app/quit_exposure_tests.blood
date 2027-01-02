@@ -12,7 +12,7 @@ priv fn confirm_loopback(mut scene: ui.Scene<Message>, mut app: Desktop) needs {
 }
 
 priv fn quit_with_exposure(submit: bool, refuse: bool) needs { raktar_shell.ShellHost, ActionHost }
-    fails { std.sys.IoError, raktar_device.DeviceError, raktar_shell.ShellError } {
+    fails { std.sys.IoError, std.Malformed, raktar_device.DeviceError, raktar_shell.ShellError } {
     let home = std.test.TempDir.with_prefix("quit-loopback")?
     defer home.close_quiet()
     let store = raktar_device.DeviceStore { directory: home.path().clone() }

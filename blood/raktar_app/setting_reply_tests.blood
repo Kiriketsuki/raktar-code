@@ -28,7 +28,8 @@ priv fn confirmed_setting(mut scene: ui.Scene<Message>, mut app: Desktop, reorde
 }
 
 priv fn change_without_list(reorder: bool)
-    needs { ActionHost } fails { std.sys.IoError, std.json.Bad, raktar_device.DeviceError, raktar_client.Failure } {
+    needs { ActionHost, std.sys.Env }
+    fails { std.sys.IoError, std.json.Bad, raktar_device.DeviceError, raktar_client.Failure } {
     let home = std.test.TempDir.with_prefix("setting-read")?
     defer home.close_quiet()
     let store = raktar_device.DeviceStore { directory: home.path().clone() }
@@ -179,7 +180,8 @@ priv fn late_setting_error(store: raktar_device.DeviceStore, pin: bool)
 }
 
 priv fn refused_setting(pin: bool)
-    needs { ActionHost } fails { std.sys.IoError, std.json.Bad, raktar_device.DeviceError, raktar_client.Failure } {
+    needs { ActionHost, std.sys.Env }
+    fails { std.sys.IoError, std.json.Bad, raktar_device.DeviceError, raktar_client.Failure } {
     let home = std.test.TempDir.with_prefix("refuse-setting")?
     defer home.close_quiet()
     let store = raktar_device.DeviceStore { directory: home.path().clone() }

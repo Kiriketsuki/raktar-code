@@ -1,7 +1,8 @@
 namespace raktar_shell
 
 // Block before the first receive so a queued Select always encounters a closed request channel.
-priv fn delayed_selection_worker(move queue: WorkQueue) -> bool needs { ShellHost } {
+priv fn delayed_selection_worker(move queue: WorkQueue) -> bool
+    needs { raktar_launch.Crypto, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost } {
     let deadline = raktar_host.Deadline.after(PEER_WAIT)
     while !queue.input.is_closed() && !deadline.is_expired() { raktar_host.sleep_ns(QUIT_POLL_NS) }
     let closed = queue.input.is_closed()

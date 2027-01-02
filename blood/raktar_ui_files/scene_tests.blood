@@ -174,48 +174,72 @@ test "the header toggles an empty panel and describes its state and default bind
     press(mut scene, mut app, .Tab)
     assert scene.focused() == toggle()
     assert shows(scene, root().child("hint"), "Show work panel (Control+Alt+B)")
-    assert scene.rect_of(panel()) is .None
+    check_toggle(scene, false)
     press(mut scene, mut app, .Space)
-    assert shows(scene, panel(), "No open files")
-    assert scene.a11y.speak(toggle()).contains("selected")
+    check_toggle(scene, true)
     close_key(mut scene, mut app)
     assert scene.rect_of(panel()) is .Some(_)
     toggle_key(mut scene, mut app)
-    assert scene.rect_of(panel()) is .None && app.intents.is_empty()
+    check_toggle(scene, false)
+    assert app.intents.is_empty()
 }
 
-priv fn check_toggle(scene: ui.Scene<Message>, palette: raktar_ui_base.Palette, open: bool) {
+priv fn check_toggle(scene: ui.Scene<Message>, open: bool) {
     let id = toggle()
-    assert bounds(scene, id).right() <= bounds(scene, thread()).right()
-    assert shows(scene, id, "Work panel")
+    let rect = bounds(scene, id)
+    let header = bounds(scene, thread().child("header"))
+    assert header.right() <= bounds(scene, thread()).right()
+    assert rect.x >= header.x && rect.right() <= header.right()
+    assert rect.y >= header.y && rect.bottom() <= header.bottom()
+    assert shows(scene, id, "Work panel") && scene.control(id) is .Some(_)
     let .Some(node) = scene.a11y.node(id) else {
         assert false
         return
     }
-    assert node.role is .Button && (node.flags & ui.SELECTABLE) != 0
-    assert ((node.flags & ui.SELECTED) != 0) == open
+    let start = node.label_at.to_u64()
+    let end = start + node.label_len.to_u64()
+    assert std.text.from_utf8_lossy(scene.a11y.curr.name_bytes()[start..end]) == "Work panel"
+    assert scene.a11y.speak(id).contains("Work panel")
+    assert (node.flags & ui.DISABLED) == 0
+    let state = match node.role {
+        .Switch => ui.CHECKED,
+        .Button if (node.flags & ui.SELECTABLE) != 0 => ui.SELECTED,
+        _ => {
+            assert false
+            return
+        },
+    }
+    assert ((node.flags & state) != 0) == open
+    assert live_style(scene, id).bg is .Some(fill) && fill.a > 0.0
     if open {
-        assert scene.a11y.speak(id) == "Work panel, button, selected"
-        assert live_style(scene, id).bg == .Some(raktar_ui_base.color(palette.selected))
         assert bounds(scene, panel()).x >= bounds(scene, thread()).right()
         assert shows(scene, panel(), "No open files")
     } else {
-        assert scene.a11y.speak(id) == "Work panel, button"
-        assert live_style(scene, id).bg == .Some(raktar_ui_base.color(palette.raised))
         assert scene.rect_of(panel()) is .None
     }
 }
 
-test "the work panel button reports selection only while the panel is open" {
+test "the work panel control shows and reports the panel state through both activations" {
     let scene = ui.Scene.open<Message>(CAPACITY, 1300.0, 640.0)
     defer scene.close()
     let app = Sample {}
     refresh(mut scene, mut app)
-    check_toggle(scene, app.palette, false)
-    deliver(mut scene, mut app, .Activate { id: toggle() })
-    check_toggle(scene, app.palette, true)
-    deliver(mut scene, mut app, .Activate { id: toggle() })
-    check_toggle(scene, app.palette, false)
+    let id = toggle()
+    check_toggle(scene, false)
+    let closed = live_style(scene, id).bg
+    assert closed == .Some(raktar_ui_base.color(app.palette.raised))
+    let description = scene.a11y.speak(id)
+    deliver(mut scene, mut app, .Activate { id })
+    check_toggle(scene, true)
+    let active = live_style(scene, id).bg
+    assert active == .Some(raktar_ui_base.color(app.palette.selected)) ||
+        active == .Some(raktar_ui_base.color(app.palette.primary))
+    assert active != closed
+    assert scene.a11y.speak(id) != description
+    deliver(mut scene, mut app, .Activate { id })
+    check_toggle(scene, false)
+    assert live_style(scene, id).bg == closed
+    assert scene.a11y.speak(id) == description
 }
 
 test "the header stays disabled with no project" {

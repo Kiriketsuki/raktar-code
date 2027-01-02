@@ -271,7 +271,7 @@ priv fn scan_tail(text: str, limit: u64, groups_limit: u64,
     ScanResult { offset, units }
 }
 
-priv fn safe_text_measured(text: str, mut work: SafeTextWork) -> SafeText {
+priv fn safe_text_measured(text: str, mut work: SafeTextWork, omitted_units: u64 = 0) -> SafeText {
     let value = SafeText {}
     let first = scan_forward(text, APPROVAL_TEXT_UNITS, APPROVAL_HEAD_GROUPS, mut value.spans, mut work)
     if first.offset == text.len() { return value }
@@ -286,7 +286,7 @@ priv fn safe_text_measured(text: str, mut work: SafeTextWork) -> SafeText {
         value.spans.clear()
         scan_forward(text, budget, APPROVAL_HEAD_GROUPS, mut value.spans, mut work)
     }
-    value.hidden_units = total - head.units - tail.units
+    value.hidden_units = (total - head.units - tail.units).saturating_add(omitted_units)
     value.spans.push(.Omitted(value.hidden_units))
     while !tail_spans.is_empty() {
         let .Ok(span) = try tail_spans.pop() else { break }
@@ -295,7 +295,7 @@ priv fn safe_text_measured(text: str, mut work: SafeTextWork) -> SafeText {
     value
 }
 
-pub fn safe_text(text: str) -> SafeText {
+pub fn safe_text(text: str, omitted_units: u64 = 0) -> SafeText {
     let work = SafeTextWork {}
-    safe_text_measured(text, mut work)
+    safe_text_measured(text, mut work, omitted_units)
 }

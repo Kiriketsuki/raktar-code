@@ -13,12 +13,14 @@ priv struct Call {
     item: Option<u64> = .None,
 }
 
-priv fn worker_visible(worker: Worker, text: str) -> str {
-    if worker.lease is .Some(lease) && !lease.secret.is_empty() && text.contains(lease.secret) {
+priv fn visible_text(active: Option<Lease>, text: str) -> str {
+    if active is .Some(lease) && !lease.secret.is_empty() && text.contains(lease.secret) {
         return text.replace(lease.secret, "[hidden]")
     }
     text.clone()
 }
+
+priv fn worker_visible(worker: Worker, text: str) -> str { visible_text(worker.lease, text) }
 
 priv fn worker_publish_item(mut worker: Worker, index: u64, now: Time) {
     worker.items[index].updated_at = now.wall
@@ -119,7 +121,7 @@ priv fn worker_show_tool(mut worker: Worker, index: u64, now: Time) {
 priv fn worker_tool(mut worker: Worker, call: raktar_provider_acp.ToolCall, now: Time) {
     worker_end_text(mut worker, now)
     let i = worker_call_index(mut worker, call.id)
-    tool_facts_apply(mut worker.calls[i].facts, call)
+    tool_facts_apply(mut worker.calls[i].facts, call, worker.lease)
     if marks_has(worker.marks, call.id) { worker.calls[i].facts.paths.unknown = true }
     let paths = worker.calls[i].facts.paths.changed.clone()
     call_include(mut worker.calls[i], paths)

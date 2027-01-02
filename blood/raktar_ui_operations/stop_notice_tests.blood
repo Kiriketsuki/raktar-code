@@ -1,0 +1,125 @@
+namespace raktar_ui_operations
+
+priv const STOP_WINDOW_WIDTH: f32 = 900.0
+priv const PAINT_EPSILON: f32 = 0.01
+priv const SIZE_UNITS_PER_POINT: f32 = 16.0
+priv const OPAQUE_INK: u8 = 255
+
+priv fn frame_rect(data: simd<f32, 4>) -> ui.Rect {
+    let v = std.simd.f32x4.to_array(data)
+    ui.Rect.new(v[0], v[1], v[2], v[3])
+}
+
+priv fn run_clip(frame: ui.engine.FrameBuffers, run: ui.engine.TextRun) -> ui.Rect {
+    if (run.align & ui.engine.RUN_CLIP_INDEX) == 0 { return frame_rect(run.clip) }
+    let slot = std.simd.f32x4.to_array(run.clip)[0].to_bits()
+    if slot == ui.engine.NO_CLIP { return ui.Rect.zero() }
+    assert slot.to_u64() < frame.clips.len()
+    frame_rect(frame.clips[slot.to_u64()].rect)
+}
+
+priv fn fits(outer: ui.Rect, inner: ui.Rect) -> bool {
+    inner.w > 0.0 && inner.h > 0.0 && inner.x + PAINT_EPSILON >= outer.x &&
+        inner.y + PAINT_EPSILON >= outer.y && inner.right() <= outer.right() + PAINT_EPSILON &&
+        inner.bottom() <= outer.bottom() + PAINT_EPSILON
+}
+
+priv fn stop_frame(scene: ui.Scene<Message>, app: Example) -> ui.engine.FrameBuffers {
+    let frame = ui.engine.FrameBuffers.empty()
+    frame.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, app.palette.theme(), mut frame)
+    frame
+}
+
+// The selectable field also holds transparent text. Check the line that the renderer draws.
+priv fn painted(scene: ui.Scene<Message>, frame: ui.engine.FrameBuffers, parent: ui.Id, text: str, ink: u32) {
+    let decl = scene.slab.v.decl
+    let i = text_node(scene, parent, text) ?? std.u64.MAX
+    assert i < decl.len()
+    for run in frame.runs {
+        if run.byte_off != decl.text_at[i] || run.byte_len != decl.text_len[i] { continue }
+        let shift = std.simd.f32x2.to_array(run.shift)
+        let at = frame_rect(run.rect).offset(shift[0], shift[1])
+        let clip = run_clip(frame, run)
+        assert fits(bounds(scene, parent), at) && fits(bounds(scene, decl.id[i]), at)
+        assert fits(bounds(scene, root()), at) && (ui.engine.is_no_clip(clip) || fits(clip, at))
+        assert scene.slab.laid.line[i] > 0.0 && scene.slab.laid.line[i] <= at.w + PAINT_EPSILON
+        assert at.h + PAINT_EPSILON >= ui.OutlineText {}.line * decl.font[i].effective_scale()
+        assert run.size_milli.to_f32() / SIZE_UNITS_PER_POINT >= raktar_ui_base.font(.Caption).effective_pt()
+        let rgb = (run.rgba[0].to_u32() << 16) | (run.rgba[1].to_u32() << 8) | run.rgba[2].to_u32()
+        assert run.rgba[3] == OPAQUE_INK && rgb == ink
+        return
+    }
+    assert false
+}
+
+priv fn click_emergency(mut scene: ui.Scene<Message>, mut app: Example) -> u64 {
+    unanswered(mut app.state, mut app.src)
+    refresh(mut scene, mut app)
+    assert app.state.header.presented == .Some(run_key()) && app.state.header.status == "running"
+    assert shows(scene, tail().child("stop"), "The agent did not answer Stop. 10s")
+    click(mut scene, mut app, emergency(app))
+    assert app.effects.len() == 1 && scene.control(emergency(app)) is .None
+    assert app.effects[0] is .Command { command: raktar_view.ServerCommand {
+        environment_id: "local", body: .EmergencyStop { thread_id: "t", run_id: .Some("r1") },
+    }, .. }
+    ticket(.Some(app.effects[0].clone()))
+}
+
+priv fn emergency_reply(mut scene: ui.Scene<Message>, mut app: Example, id: u64, reply: OperationReply) {
+    let result = app.state.reply(app.src, id, reply)
+    if result is .Some(.Notify(n)) { app.notices = app.notices.post(n) }
+    else { assert result is .None }
+    scene.invalidate()
+    settle(mut scene, mut app)
+}
+
+test "13 A6 B23 E10 a refused Emergency stop shows the reason and keeps the same run active" {
+    for (reason, visible) in [("Worker busy.", "Worker busy."), ("Denied.\rE42", "Denied.\\rE42")] {
+        let scene = ui.Scene.open<Message>(CAPACITY, STOP_WINDOW_WIDTH, HEIGHT)
+        defer scene.close()
+        let app = Example { src: sample()? }
+        let id = click_emergency(mut scene, mut app)
+        let line = app.state.line
+        emergency_reply(mut scene, mut app, id, .Failed(reason.clone()))
+        assert app.state.header.presented == .Some(run_key()) && app.state.header.status == "running"
+        assert app.state.line == line && app.state.can_stop() && scene.control(emergency(app)) is .Some(_)
+        let frame = stop_frame(scene, app)
+        painted(scene, frame, root().child("header"), "Running", app.palette.info)
+        painted(scene, frame, tail().child("stop"), "The agent did not answer Stop. 10s", app.palette.warning)
+        assert app.notices.notices.len() == 1
+        let notice = app.notices.notices[0].clone()
+        let card = root().child("notices").child(notice.id)
+        let lines = card.child("message").child("editor").child("lines")
+        let expected = "Emergency stop failed. $visible"
+        assert notice.message == expected
+        painted(scene, frame, lines, expected, app.palette.text)
+        assert notice.copy == .Reason(reason.clone())
+        click(mut scene, mut app, card.child("actions").child("copy"))
+        assert app.effects.len() == 2
+        assert app.effects[1] is .Intent(copy) && copy == .Copy {
+            target: .Notice(notice.id.clone()), text: reason.clone(),
+        }
+    }
+}
+
+test "13 A6 B27 E8 a superseded Emergency stop stays silent and preserves the next run and its own Stop" {
+    let scene = ui.Scene.open<Message>(CAPACITY, STOP_WINDOW_WIDTH, HEIGHT)
+    defer scene.close()
+    let app = Example { src: sample()? }
+    let old = click_emergency(mut scene, mut app)
+    app.src.timeline.runs[0].status = .Interrupted
+    add_run(mut app.src, 2, "running")?
+    let _ = start_stop(mut app.state, app.src)
+    app.src.timeline.now += raktar_view.SECOND_MS
+    refresh(mut scene, mut app)
+    let line = app.state.line
+    assert shows(scene, tail().child("stop"), "Stopping · 1s")
+    emergency_reply(mut scene, mut app, old, .Superseded)
+    assert app.notices.notices.is_empty() && scene.rect_of(root().child("notices")) is .None
+    assert app.state.header.presented == .Some(run_key("r2")) && app.state.header.status == "running"
+    assert app.state.line == line && !app.state.can_stop()
+    let frame = stop_frame(scene, app)
+    painted(scene, frame, root().child("header"), "Running", app.palette.info)
+    painted(scene, frame, tail().child("stop"), "Stopping · 1s", app.palette.muted)
+}

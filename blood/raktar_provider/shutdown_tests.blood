@@ -4,7 +4,7 @@ priv const CLOSE_PERMISSION: str = """
     {"sessionId":"s","toolCall":{"toolCallId":"run","kind":"execute","title":"Run"},"options":[]}
     """
 
-priv fn check_close_log(wire: str, expected: u64) needs { std.r#test.Asserts }
+priv fn check_close_log(wire: str, expected: u64, selected: bool = false) needs { std.r#test.Asserts }
     fails { std.json.Bad, NotFound }
 {
     let replies: u64 = 0
@@ -17,9 +17,13 @@ priv fn check_close_log(wire: str, expected: u64) needs { std.r#test.Asserts }
         assert case_text(root, "id")? == "permission-$replies"
         assert root.get("error").is_none()
         let outcome = case_field(case_field(root, "result")?, "outcome")?
-        assert case_text(outcome, "outcome")? == "cancelled"
+        if selected && replies == 1 {
+            assert case_text(outcome, "outcome")? == "selected" && case_text(outcome, "optionId")? == "once"
+        } else {
+            assert case_text(outcome, "outcome")? == "cancelled"
+        }
     }
-    std.r#test.assert_msg(replies == expected, "The peer received $replies of $expected cancelled replies.")
+    std.r#test.assert_msg(replies == expected, "The peer received $replies of $expected approval replies.")
 }
 
 priv fn check_pending_close(advertised: bool, queued: bool) needs { ProviderHost, std.r#test.Asserts }
@@ -88,6 +92,7 @@ test "an orderly close waits ten seconds only on an eligible live connection" {
         check_pending_close(true, false)?
         check_pending_close(false, false)?
         check_pending_close(true, true)?
+        check_close_order()?
     }
 }
 
@@ -141,5 +146,6 @@ test "server shutdown cancels pending and late approvals within the shared budge
         assert worker.items[0].item_type == .Request && worker.items[0].status == .Cancelled
         assert worker.observations.any({ event => event is .Request(r) && r.status == .Cancelled })
         check_close_log(std.sys.Fs.read_text(log)?, 2)?
+        check_shutdown_backlog()?
     }
 }

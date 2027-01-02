@@ -54,6 +54,7 @@ priv fn open_pair(c: ApprovalCase) -> (str, ApprovalSnapshot) needs { ClientHost
 @derive(Copy)
 priv struct PeerResults {
     selected: u64 = 0,
+    declined: u64 = 0,
     cancelled: u64 = 0,
     replies: u64 = 0,
     closed: bool = false,
@@ -73,8 +74,10 @@ priv fn peer_results(path: str) -> PeerResults needs { std.sys.Fs } fails { std.
         if result.checking && line.contains(r#""method":"initialize""#) { result.late_check = true }
         if line.contains("session/close") { result.closed = true }
         if line.contains(r#""id":"permission-"#) { result.replies += 1 }
-        if line.contains(r#""id":"permission-1""#) && line.contains(r#""outcome":"selected""#) &&
-            line.contains(r#""optionId":"allow""#) { result.selected += 1 }
+        if line.contains(r#""id":"permission-1""#) && line.contains(r#""outcome":"selected""#) {
+            if line.contains(r#""optionId":"allow""#) { result.selected += 1 }
+            if line.contains(r#""optionId":"deny""#) { result.declined += 1 }
+        }
         if line.contains(r#""id":"permission-2""#) && line.contains(r#""outcome":"cancelled""#) { result.cancelled += 1 }
     }
     result
@@ -104,36 +107,51 @@ priv fn start_slow_check(c: ApprovalCase, token: str) needs { ClientHost, std.sy
 }
 
 // Only Linux uses a shared WAL index. Hold its actual writer byte in a separate process from the server.
+priv fn delayed_lock(checking: bool) needs { Integration }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError, raktar_crypto.StartupError,
+        raktar_runtime.Failure, raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let c = approval_case(dir.path())?
+    let child = launch_server(c.home, c.port)?
+    defer child.dispose()?
+    let (token, before) = open_pair(c)?
+    if checking { start_slow_check(c, token)? }
+    assert !peer_results(c.log)?.closed
+    let files = raktar_runtime.state_home(c.home)?
+    let fd = std.sys.Fs.open(files.shm, .ReadWriteNoFollow)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.lock(fd, .RangeExclusive { start: WAL_WRITE_SLOT, len: 1 })?
+    let limit = raktar_host.Shutdown.start()
+    send_line(mut child, r#"{"kind":"stop_request"}"#)?
+    raktar_host.sleep_ns(STORE_DELAY_NS)
+    let waiting = child.try_wait()?.is_none()
+    let peer = peer_results(c.log)?
+    let live = server_children(child.pid())?.len()
+    std.sys.Fs.lock(fd, .RangeUnlock { start: WAL_WRITE_SLOT, len: 1 })?
+    wait_stopped(mut child, c.home, limit)?
+    let next = test_port()?
+    let restarted = launch_server(c.home, next, false)?
+    defer restarted.dispose()?
+    let after = approval_snapshot(next, token)?
+    check_approval_rows(before.projection, after.projection, .Cancelled)
+    check_recovered_work(before.projection, after.projection)
+    stop_child(mut restarted, c.home)?
+    std.sys.Stdio.eprintln("Before the lock cleared the server had $live live children and the peer saw ${peer.replies} replies.")
+    assert waiting
+    assert peer.closed
+    assert live == 0 && !peer.late_check
+}
+
 @target(os: "linux")
 @timeout(secs: 120)
 test "03 E6 and 05 B214 a live agent closes during contention on the WAL writer slot" {
-    provide { Integration } {
-        let dir = std.test.TempDir.new()?
-        defer dir.close()?
-        let c = approval_case(dir.path())?
-        let child = launch_server(c.home, c.port)?
-        defer child.dispose()?
-        let (token, before) = open_pair(c)?
-        assert !peer_results(c.log)?.closed
-        let files = raktar_runtime.state_home(c.home)?
-        let fd = std.sys.Fs.open(files.shm, .ReadWriteNoFollow)?
-        defer std.sys.Fs.close(move fd)?
-        std.sys.Fs.lock(fd, .RangeExclusive { start: WAL_WRITE_SLOT, len: 1 })?
-        let limit = raktar_host.Shutdown.start()
-        send_line(mut child, r#"{"kind":"stop_request"}"#)?
-        raktar_host.sleep_ns(STORE_DELAY_NS)
-        let waiting = child.try_wait()?.is_none()
-        let peer = peer_results(c.log)?
-        std.sys.Fs.lock(fd, .RangeUnlock { start: WAL_WRITE_SLOT, len: 1 })?
-        wait_stopped(mut child, c.home, limit)?
-        let next = test_port()?
-        let restarted = launch_server(c.home, next, false)?
-        defer restarted.dispose()?
-        let after = approval_snapshot(next, token)?
-        check_approval_rows(before.projection, after.projection, .Cancelled)
-        check_recovered_work(before.projection, after.projection)
-        stop_child(mut restarted, c.home)?
-        assert waiting
-        assert peer.closed
-    }
+    provide { Integration } { delayed_lock(false)? }
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "03 E6 and 05 B215 the check and agent close during a delay in the final WAL write" {
+    provide { Integration } { delayed_lock(true)? }
 }

@@ -6,6 +6,63 @@ priv struct Choice {
     before: ApprovalSnapshot,
 }
 
+priv fn prepare_handoff(mut service: Service, c: ApprovalCase) -> str
+    needs { Workers, std.sys.Env } fails { raktar_wire.ErrorPayload, std.sys.IoError } {
+    let (owner, _) = seed_bench_store(mut service, c.home, 1, 0)?
+    let script = std.path.join(c.home, "pair.json")
+    std.sys.write_text(script, approval_script())?
+    let config = raktar_messages.ProviderConfigInput {
+        provider_id: LOCAL, executable: c.peer.clone(), arguments: ["--script", script, "--log", c.log.clone()],
+    }
+    let save = raktar_messages.Command { command_id: "save", body: .SaveProviderConfig { config } }
+    let _ = decide(mut service, .User(owner.clone(), move save, .None))?
+    let prompt = raktar_messages.Command {
+        command_id: "send", body: .SendMessage { thread_id: "t0", message_id: "first", text: "Run", delivery: .Automatic },
+    }
+    let _ = decide(mut service, .User(owner.clone(), move prompt, .None))?
+    let limit = raktar_host.Deadline.after(START_NS)
+    while !limit.is_expired() {
+        work_tick(mut service)
+        if service.log.fatal { fail internal() }
+        if service.agents.len() == 1 && service.agents[0].worker.pending.len() == APPROVAL_COUNT { return owner }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    fail invalid()
+}
+
+// Poll the live worker without claiming the action or entering provider shutdown.
+@timeout(secs: 120)
+test "05 B38 the server hands each saved choice to the worker once and leaves its other request pending" {
+    provide { ServerHost } {
+        for decision in [raktar_messages.ApprovalDecision.Approve, .Decline] {
+            let dir = std.test.TempDir.new()?
+            defer dir.close()?
+            let c = approval_case(dir.path())?
+            let service = test_service(c.home)?
+            defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+            let owner = prepare_handoff(mut service, c)?
+            let id = service.agents[0].worker.pending[0].record.request_id.clone()
+            let other = service.agents[0].worker.pending[1].record.request_id.clone()
+            let command = raktar_messages.Command {
+                command_id: "choice", body: .AnswerRequest { thread_id: "t0", request_id: id, decision },
+            }
+            let _ = decide(mut service, .User(owner, move command, .None))?
+            assert service.agents[0].worker.pending.len() == APPROVAL_COUNT
+            assert handoff_choices(service.engine, mut service.agents[0].worker)
+            assert handoff_choices(service.engine, mut service.agents[0].worker)
+            assert service.agents[0].worker.pending.len() == 1
+            assert service.agents[0].worker.pending[0].record.request_id == other
+            let limit = raktar_host.Deadline.after(START_NS)
+            while !limit.is_expired() && peer_results(c.log)?.replies == 0 {
+                service.agents[0].poll(POLL_NS, mut service.keys)?
+            }
+            let observed = peer_results(c.log)?
+            assert observed.replies == 1 && !observed.closed && observed.cancelled == 0
+            if decision == .Approve { assert observed.selected == 1 } else { assert observed.declined == 1 }
+        }
+    }
+}
+
 priv linear struct Chooser {
     ready: std.sync.Channel<()>,
     input: ApprovalCase,
@@ -86,7 +143,7 @@ priv layer HeldChoice(move path: str, move ready: std.sync.Sink<()>, move handof
             batch.command.command_name == "cancel_pending_approvals" {
             raktar_host.sleep_ns(STORE_DELAY_NS)
             let result: Option<PeerResults> = try peer_results(path)
-            handoff.with_mutex { state => state.observed = result.clone() }
+            handoff.with_mutex { state => state.observed = result }
         }
         next
     }
@@ -138,7 +195,7 @@ test "05 B38 B41 and B103 a delayed stop preserves the saved choice and sends bo
                 try raktar_runtime.run(options(c.home), ActionCheck {})
             }
             let chosen = thread.join()
-            let evidence = handoff.with_mutex { state => state.observed.clone() }
+            let evidence = handoff.with_mutex { state => state.observed }
             let report = outcome?
             assert report.cause == .StopRequest && !report.forced && !report.limits.end.is_expired()
             let .Some(choice) = chosen else { fail invalid() }

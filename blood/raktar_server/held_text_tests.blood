@@ -1,0 +1,99 @@
+namespace raktar_server
+
+priv const PUBLISHED_BLOCK: str = "First paragraph.\n\n"
+priv const HELD_SUFFIX: str = "unfinishedCobalt"
+priv const IDLE_RELEASE_NS: u64 = 800_000_000
+
+priv fn poll_step_at(mut service: Service, tick: u64) needs { Workers, std.sys.Env } {
+    // Keep receipt and the idle check in one poll at the same instant.
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.advance(std.time.Duration { ns: tick.to_i64() })
+        poll_workers(mut service)
+    }
+}
+
+priv fn first_step(mut service: Service) -> u64
+    needs { Workers, std.sys.Env } fails { raktar_wire.ErrorPayload } {
+    let limit = raktar_host.Deadline.after(START_NS)
+    while !limit.is_expired() {
+        if service.agents.len() != 1 { fail invalid() }
+        if service.agents[0].worker.phase == .Prompt {
+            let tick = raktar_host.now_ns()
+            poll_step_at(mut service, tick)
+            if service.agents.len() != 1 { fail invalid() }
+            if !service.agents[0].worker.items.is_empty() {
+                assert service.agents[0].worker.outcome() == .Some(.Running)
+                return tick
+            }
+        } else {
+            poll_workers(mut service)
+        }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    fail invalid()
+}
+
+priv fn assistant_step(items: Vec<raktar_messages.ActivityItemRecord>) -> raktar_messages.ActivityItemRecord {
+    let messages = [i.clone() for i in items if i.item_type == .Message && i.body.role == .Some(.Assistant)]
+    assert messages.len() == 1
+    messages[0].clone()
+}
+
+priv fn stop_during_block(home: str, config: raktar_messages.ProviderConfigInput, release: bool)
+    -> raktar_messages.ActivityItemRecord needs { ServerHost, std.r#test.Asserts }
+    fails { raktar_runtime.Failure, raktar_engine.EngineError, raktar_queries.QueryError,
+        raktar_messages.CodecError, raktar_wire.ErrorPayload, std.json.Bad } {
+    let service = test_service(home)?
+    defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+    queue_start(mut service, home, config)?
+    let tick = first_step(mut service)?
+    let thread = raktar_queries.read_thread_snapshot(projections(mut service)?, "t0")?
+    assert thread.runs.len() == 1 && thread.runs[0].status == .Running
+    let item = assistant_step(thread.items)
+    assert item.run_id == .Some(thread.runs[0].run_id.clone()) && item.attempt_id == thread.runs[0].current_attempt
+    assert item.status == .Running && item.body.streaming == .Some(true)
+    assert item.body.text == .Some(PUBLISHED_BLOCK)
+    check_turn_store(mut service.engine, [item.clone()], HELD_SUFFIX)?
+    // A separate home proves that the same peer frame really contained the waiting suffix.
+    if release {
+        poll_step_at(mut service, tick + IDLE_RELEASE_NS)
+        let active = raktar_queries.read_thread_history(projections(mut service)?, "t0", .None)?
+        let full = assistant_step(active.items)
+        assert full.item_id == item.item_id && full.status == .Running
+        assert full.body.text == .Some("$PUBLISHED_BLOCK$HELD_SUFFIX")
+    }
+    item
+}
+
+@timeout(secs: 120)
+test "server spec05_a44_b140 a restart keeps only the last published block in the thread and every event" {
+    provide { ServerHost, std.sys.TlsRoots.Empty, http.LiteralLookup, AddressLookup.Empty } {
+        let scripts = std.test.TempDir.new()?
+        defer scripts.close()?
+        let script = scripts.join("block.json")?
+        let chunk = std.json.encode("$PUBLISHED_BLOCK$HELD_SUFFIX")
+        std.sys.write_text(script, "{\"turns\":[{\"messages\":[{\"text\":$chunk}],\"silent\":true}]}")?
+        let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+        let config = raktar_messages.ProviderConfigInput {
+            provider_id: LOCAL, executable: peer, arguments: ["--script", script],
+        }
+        let control = std.test.TempDir.new()?
+        defer control.close()?
+        let _ = stop_during_block(control.path(), config, true)?
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let published = stop_during_block(dir.path(), config, false)?
+        let port = test_port()?
+        let restarted = launch_server(dir.path(), port, false)?
+        defer restarted.dispose()?
+        let items = thread_and_history(port, desktop(port)?, "t0", HELD_SUFFIX)?
+        let saved = assistant_step(items)
+        assert saved.item_id == published.item_id && saved.body.message_id == published.body.message_id
+        assert saved.run_id == published.run_id && saved.attempt_id == published.attempt_id
+        assert saved.status == .Cancelled && saved.body.streaming == .Some(false)
+        assert saved.body.text == .Some(PUBLISHED_BLOCK)
+        stop_child(mut restarted, dir.path())?
+        check_reopened_store(dir.path(), [published, saved], HELD_SUFFIX)?
+    }
+}

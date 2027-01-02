@@ -4,7 +4,6 @@ priv linear struct Peer {
     client: raktar_client.Client,
     link: Link,
     change: Option<Work> = .None,
-    removal: Option<QueuedRemoval> = .None,
 }
 
 priv struct Link {
@@ -54,10 +53,9 @@ priv fn process_peer(mut peer: Peer, store: raktar_device.DeviceStore, pulse: Pu
     needs { WorkerHost, raktar_device.SecureBackend } {
     collect_change(mut peer, store, mut batch)
     if batch.removed.contains(peer.link.id) { return }
-    remember_activity(mut peer.link, pulse)
-    if peer.removal.is_some() { return }
     let now = raktar_client.current_time()
     let wall = wall_ms()
+    remember_activity(mut peer.link, pulse)
     let consumed = peer.client.access().try_with_mutex { mut driver =>
         step_link(mut peer.link, mut driver.supervisor, pulse, mut batch, now, wall)
     }

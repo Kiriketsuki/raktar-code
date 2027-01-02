@@ -32,7 +32,21 @@ priv fn await_removal(mut pool: Clients, work: Work) -> Batch
     fail .Timeout
 }
 
-// One tick can already be in progress. The next tick still has to be waiting behind it.
+// The first tick must leave the channel before the second can enter it.
+priv fn fill_tick_slot(client: raktar_client.Client) needs { std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while std.sys.Clock.now() < deadline {
+        let placed = try client.desktop_queue_tick()
+        if placed.is_ok() {
+            assert (try client.desktop_queue_tick()) is .Err(.WindowFull)
+            return
+        }
+        assert placed is .Err(.WindowFull)
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    assert false
+}
+
 priv fn confirm_behind_tick(mut pool: Clients, work: Work) needs { ActionHost } {
     let guard = pool.peers[0].client.access().share()
     defer raktar_client.desktop_release_tick_lock(move guard)
@@ -40,6 +54,7 @@ priv fn confirm_behind_tick(mut pool: Clients, work: Work) needs { ActionHost } 
     let result = guard.with_mutex { mut driver =>
         assert driver.supervisor.state != .Connected
         assert (try pool.peers[0].client.pump()).is_ok()
+        fill_tick_slot(pool.peers[0].client)
         assert (try pool.peers[0].client.pump()).is_ok()
         local_job(mut pool, work, mut batch)
     }

@@ -56,7 +56,7 @@ priv fn read_http(c: ApprovalCase, token: str, preview: bool) -> http.Socket
     let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(c.port), .None)?
     let socket = http.Socket.from_fd(move fd)?
     errdefer socket.close()
-    socket.write_all(head, until())?
+    try { socket.write_all(head, until())? } catch { _ => fail std.sys.io(.BrokenPipe, "pending read") }
     move socket
 }
 
@@ -64,7 +64,11 @@ priv fn reading_pid(c: ApprovalCase) -> u64 needs { std.sys.Clock, std.sys.Fs } 
     let path = std.path.join(c.home, READING_PID)
     let until = raktar_host.Deadline.after(START_NS)
     while !until.is_expired() {
-        if (try std.sys.Fs.read_text(path)) is .Ok(text) && (try std.num.parse_u64(text)) is .Ok(pid) { return pid }
+        let text: Option<str> = try std.sys.Fs.read_text(path)
+        if text is .Some(value) {
+            let parsed: Option<u64> = try std.num.parse_u64(value)
+            if parsed is .Some(pid) { return pid }
+        }
         raktar_host.sleep_ns(POLL_NS)
     }
     fail std.sys.io(.TimedOut, "pending HTTP read")

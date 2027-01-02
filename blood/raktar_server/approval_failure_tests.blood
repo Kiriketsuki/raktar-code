@@ -39,7 +39,7 @@ priv fn await_transfer(home: str) needs { std.sys.Fs, std.sys.Clock } fails { ra
     let end = raktar_host.Deadline.after(CHECK_EXIT_NS)
     let path = std.path.join(home, "peer.jsonl")
     while !end.is_expired() {
-        let .Ok(seen) = try peer_results(path) else { fail raktar_runtime.Failure.Shutdown }
+        let seen = try { peer_results(path)? } catch { _ => fail raktar_runtime.Failure.Shutdown }
         if seen.replies == APPROVAL_COUNT { return }
         raktar_host.sleep_ns(POLL_NS)
     }
@@ -156,8 +156,8 @@ priv fn check_rejected_save(transfer: bool) needs { Integration }
     let restarted = launch_server(c.home, next, false)?
     defer restarted.dispose()?
     let after = approval_snapshot(next, token)?
-    check_choice(Choice { token, before, request_id }, after.projection, decision, .Expired)
     check_approval_replay(next, token, before.cursor, after.projection, .Some("locked"))?
+    check_choice(Choice { token, before, request_id }, after.projection, decision, .Expired)
     stop_child(mut restarted, c.home)?
     let name = if transfer { "check-listener" } else { "check-backend" }
     let answer = "selected=${seen.selected} declined=${seen.declined} first_cancelled=${seen.first_cancelled}"

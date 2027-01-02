@@ -152,7 +152,7 @@ priv fn capture(mut child: raktar_host.Child, kind: Query, end: raktar_host.Dead
     }
 }
 
-pub service GitProcess {
+pub shareable service GitProcess {
     fn launch(move spec: raktar_host.SpawnSpec) -> raktar_host.Child from {}
         fails { raktar_host.HostError, std.sys.IoError };
 }

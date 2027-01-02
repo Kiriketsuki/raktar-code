@@ -143,8 +143,7 @@ priv fn share_opt_signal(signal: Option<SocketSignal>) -> Option<SocketSignal> {
 }
 
 priv fn serve_peer(move peer: Peer) needs { Workers } {
-    let Peer { connection, link, previews } = move peer
-    defer previews.release()
+    let Peer { connection, link } = move peer
     defer release_link(move link)
     let remote = connection.peer.ip().text()
     let local = connection.local.ip().text()
@@ -175,7 +174,7 @@ priv fn serve_peer(move peer: Peer) needs { Workers } {
     }
     if reply.poll_ms > 0 || closed_switch(link.flag) { return server.close() }
     if reply.read is .Some(plan) {
-        reply = provide { LatePreviews(previews.share()) } { host_read(plan, link.variables) }
+        reply = host_read(plan, link)
     }
     defer server.close()
     if !reply.close && !closed_switch(link.flag) && !send_response(mut server, move reply) { return }

@@ -2,6 +2,8 @@ namespace raktar_server
 
 priv const BLOCKED_FILE: str = "Preview that has already reached the verified read."
 priv const READING_PID: str = "reading.pid"
+priv const WORKER_PID: str = "read-worker.pid"
+priv const TEST_READER: str = "RAKTAR_TEST_READ_WORKER"
 priv const QUERY_HOME: str = "RAKTAR_TEST_QUERY_HOME"
 priv const READ_HOLD_NS: u64 = 15_000_000_000
 
@@ -26,22 +28,30 @@ priv layer HoldPreview: std.sys.Fs needs { std.sys.Fs, std.sys.Process, std.sys.
 // Keep the real Git pipe, process group and wait. Only the program that answers rev-parse changes.
 priv layer HoldQuery: ReadCommand needs { std.sys.Fs, std.sys.Process } {
     fn prepare(mut spec: raktar_host.SpawnSpec) fails { std.sys.IoError } {
-        assert spec.arguments.contains("rev-parse") && spec.arguments.contains("--show-toplevel")
+        let worker = spec.arguments.contains(READ_WORKER)
+        if !worker { assert spec.arguments.contains("rev-parse") && spec.arguments.contains("--show-toplevel") }
         let selector = try { std.sys.Fs.read_text("query-selector")? } catch {
             _ => fail std.sys.io(.Invalid, "test selector"),
         }
         spec.program = std.sys.Process.self_path()?
         spec.arguments = [selector]
-        spec.environment.push(raktar_host.Variable { name: QUERY_HOME, value: spec.working_folder.clone() })
+        let name = if worker { TEST_READER } else { QUERY_HOME }
+        spec.environment.push(raktar_host.Variable { name, value: spec.working_folder.clone() })
     }
 }
 
 priv fn serve_held_read(home: str) needs { ServerHost, AddressLookup, raktar_runtime.Control }
     fails { raktar_runtime.Failure, std.sys.IoError } {
     if std.sys.Env.var(QUERY_HOME) is .Some(path) { return hold_read(path)? }
+    if std.sys.Env.var(TEST_READER).is_some() {
+        let pid = std.sys.Process.pid().to_u64()
+        std.sys.write_text(WORKER_PID, "$pid")?
+        let status = provide { HoldPreview, HoldQuery } { read_worker() }
+        std.sys.Process.exit(status)
+    }
     let .Some(selector) = std.sys.Env.arg(0) else { fail std.sys.io(.Invalid, "native test selector") }
     std.sys.write_text("query-selector", selector)?
-    let report = provide { HoldPreview, HoldQuery, ReportExpiry } { run(options(home))? }
+    let report = provide { HoldQuery, ReportExpiry } { run(options(home))? }
     assert report.cause == .StopRequest && !report.forced
 }
 
@@ -61,8 +71,8 @@ priv fn read_http(c: ApprovalCase, token: str, preview: bool) -> http.Socket
     move socket
 }
 
-priv fn reading_pid(c: ApprovalCase) -> u64 needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
-    let path = std.path.join(c.home, READING_PID)
+priv fn reading_pid(c: ApprovalCase, name: str) -> u64 needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(c.home, name)
     let until = raktar_host.Deadline.after(START_NS)
     while !until.is_expired() {
         let text: Option<str> = try std.sys.Fs.read_text(path)
@@ -90,7 +100,10 @@ priv fn stop_read(preview: bool) needs { Integration }
     if preview { std.sys.write_text(std.path.join(c.home, "pause-preview"), BLOCKED_FILE)? }
     let socket = read_http(c, token, preview)?
     defer socket.close()
-    let reader = reading_pid(c)?
+    let reader = reading_pid(c, READING_PID)?
+    let worker = reading_pid(c, WORKER_PID)?
+    assert worker != server.pid() && worker != agent && raktar_host.owner_alive(worker)?
+    assert (reader == worker) == preview
     assert raktar_host.owner_alive(reader)? && raktar_host.owner_alive(agent)?
     if !preview { assert reader != server.pid() && reader != agent }
     assert peer_results(c.log)?.replies == 0
@@ -99,7 +112,9 @@ priv fn stop_read(preview: bool) needs { Integration }
     let status = server.wait_until(raktar_host.Deadline.from_start(start, PARENT_WAIT_NS))?
     let elapsed = raktar_host.now_ns() - start
     let live = raktar_host.owner_alive(reader)?
+    let worker_alive = raktar_host.owner_alive(worker)?
     if live { std.sys.Process.kill(reader, CRASH_SIGNAL)? }
+    if worker_alive && worker != reader { std.sys.Process.kill(worker, CRASH_SIGNAL)? }
     let owner = std.sys.Fs.exists(std.path.join(c.home, "owner.json"))?
     let seen = peer_results(c.log)?
     assert !raktar_host.owner_alive(agent)?
@@ -107,8 +122,9 @@ priv fn stop_read(preview: bool) needs { Integration }
     check_access_stop(c, token, before)?
     let name = if preview { "pending-preview" } else { "pending-git" }
     let .Code(code) = status else { fail invalid() }
-    stop_report(name, "elapsed_ns=$elapsed exit=$code reader_alive=$live owner_present=$owner cancelled=2 agent=gone")?
-    assert code == 0 && elapsed < STOP_LIMIT_NS && !live && !owner
+    let stopped = "reader_alive=$live worker_alive=$worker_alive owner_present=$owner"
+    stop_report(name, "elapsed_ns=$elapsed exit=$code $stopped cancelled=2 agent=gone")?
+    assert code == 0 && elapsed < STOP_LIMIT_NS && !live && !worker_alive && !owner
 }
 
 @timeout(secs: 120)

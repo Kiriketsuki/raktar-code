@@ -1,12 +1,37 @@
 namespace raktar_server
 
+priv fn release_previews(move sink: std.sync.Sink<std.sys.Thread<()>>) { sink.release() }
+
+// A direct reader exposes late threads so the test can verify the deadline before joining them.
+priv layer LatePreviews(move sink: std.sync.Sink<std.sys.Thread<()>>): raktar_files.PreviewSupervisor {
+    defer release_previews(move sink)
+
+    // The test keeps this channel open until all direct calls finish.
+    fn retain(move worker: std.sys.Thread<()>) {
+        match sink.send(move worker) {
+            .Ok(_) => {},
+            .Err(.Closed { item }) | .Err(.Full { item }) => {
+                item.join()
+                assert false
+            },
+        }
+    }
+}
+
+priv fn collect_previews(previews: std.sync.Channel<std.sys.Thread<()>>, mut jobs: Vec<std.sys.Thread<()>>) {
+    loop {
+        let .Ok(worker) = previews.try_recv() else { break }
+        jobs.push_linear(move worker)
+    }
+}
+
 priv fn preview_plan(home: str, folder: str, path: str, local: bool)
     -> ReadPlan fails { raktar_runtime.Failure } {
     ReadPlan {
         name: "file-content-read", id: .Some("read"), route: .FileContentRead,
         input: .{ folder: folder.clone(), file_path: .Some(path.clone()) },
         local, projects: [folder.clone()], working: folder.clone(), home: home.clone(),
-        files: raktar_runtime.state_home(home)?,
+        state_home: raktar_runtime.state_home(home)?.home,
     }
 }
 

@@ -1,0 +1,122 @@
+namespace raktar_server
+
+pub const READ_WORKER: str = "--raktar-read"
+priv const WORKER_CHUNK: u64 = 65_536
+priv const READ_HEADER_LIMIT: u64 = 32
+priv const PREVIEW_NS: u64 = raktar_files.DEFAULT_TIMEOUT_MS * 1_000_000
+
+// The parent owns the deadline and can end this whole process during a blocked file call.
+priv layer JoinPreview: raktar_files.PreviewSupervisor {
+    fn retain(move worker: std.sys.Thread<()>) { worker.join() }
+}
+
+priv fn receive_plan() -> ReadPlan needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in_max(mut bytes, WORKER_CHUNK)? != 0 {
+        // The plan includes the server's allowed roots as well as the HTTP payload.
+        if bytes.len() > raktar_wire.MAX_HTTP_REPLY_BYTES { fail std.sys.io(.Invalid, "read plan size") }
+    }
+    let .Ok(text) = try bytes.into_str() else { fail std.sys.io(.Invalid, "read plan encoding") }
+    let .Ok(plan) = try std.json.decode<ReadPlan>(text) else { fail std.sys.io(.Invalid, "read plan") }
+    plan
+}
+
+/// Handle one authenticated read on the inherited pipes. The worker never opens the server database.
+pub fn read_worker() -> u8 needs { ServerHost } {
+    let .Ok(plan) = try receive_plan() else { return 1 }
+    let reply = provide { JoinPreview } { configured_read(plan) }
+    if reply.close { return 1 }
+    let head = "${reply.status} ${reply.body.len()}\n"
+    if (try std.sys.Stdio.write_out_no_sigpipe(head)).is_err() { return 1 }
+    if (try std.sys.Stdio.write_out_no_sigpipe(reply.body)).is_err() { return 1 }
+    0
+}
+
+priv fn worker_reply(move output: std.bytes.Bytes) -> Reply fails { std.sys.IoError } {
+    let .Ok(text) = try output.into_str() else { fail std.sys.io(.Invalid, "read result encoding") }
+    let .Some(end) = text.find("\n") else { fail std.sys.io(.Invalid, "read result header") }
+    if end > READ_HEADER_LIMIT { fail std.sys.io(.Invalid, "read result header") }
+    let header = text[..end].split(" ")
+    if header.len() != 2 { fail std.sys.io(.Invalid, "read result fields") }
+    let status: Option<u16> = try std.num.parse_u16(header[0])
+    let size: Option<u64> = try std.num.parse_u64(header[1])
+    let .Some(code) = status else { fail std.sys.io(.Invalid, "read result status") }
+    let length = text.len() - end - 1
+    if size != .Some(length) || length > raktar_wire.MAX_HTTP_REPLY_BYTES || code < 200 || code > 599 {
+        fail std.sys.io(.Invalid, "read result")
+    }
+    Reply { status: code, body: text[end + 1..].clone() }
+}
+
+priv fn check_reader(flag: Switch, limit: Option<raktar_host.Deadline>) needs { std.sys.Clock }
+    fails { std.sys.IoError } {
+    if closed_switch(flag) { fail std.sys.io(.BrokenPipe, "read stopped") }
+    if limit is .Some(end) && end.is_expired() { fail std.sys.io(.TimedOut, "file preview") }
+}
+
+priv fn exchange_read(mut child: raktar_host.Child, plan: ReadPlan, flag: Switch, limit: Option<raktar_host.Deadline>)
+    -> Reply needs { Workers } fails { std.sys.IoError } {
+    let data = std.json.encode(plan)
+    let bytes: [u8] = data
+    let offset = 0u64
+    while offset < bytes.len() {
+        check_reader(flag, limit)?
+        let count = child.write(bytes[offset..])?
+        if count == 0 { raktar_host.sleep_ns(POLL_NS) }
+        offset += count
+    }
+    child.close_stdin()?
+    let output = std.bytes.Bytes.new()
+    loop {
+        check_reader(flag, limit)?
+        let _ = child.drain_stderr()?
+        let n = child.read_chunk_within(.Stdout, mut output, POLL_NS)?
+        if output.len() > raktar_wire.MAX_HTTP_REPLY_BYTES + READ_HEADER_LIMIT {
+            fail std.sys.io(.Invalid, "read result size")
+        }
+        if n is .Some(0) { break }
+    }
+    loop {
+        check_reader(flag, limit)?
+        if child.try_wait()? is .Some(status) {
+            if !(status is .Code(0)) { fail std.sys.io(.BrokenPipe, "read worker") }
+            break
+        }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    worker_reply(move output)?
+}
+
+priv fn run_reader(plan: ReadPlan, flag: Switch) -> Reply needs { Workers, std.sys.Env }
+    fails { std.sys.IoError, raktar_host.HostError } {
+    let limit: Option<raktar_host.Deadline> = if plan.route == .FileContentRead {
+        .Some(raktar_host.Deadline.after(PREVIEW_NS))
+    } else { .None }
+    let spec = raktar_host.SpawnSpec {
+        program: std.sys.Process.self_path()?, arguments: [READ_WORKER], working_folder: plan.state_home.clone(),
+    }
+    check_reader(flag, limit)?
+    ReadCommand.prepare(mut spec)?
+    let child = raktar_host.spawn(spec)?
+    let result = try exchange_read(mut child, plan, flag, limit)
+    // Even on a pipe or decoding error, leave no descendant or pending preview behind.
+    let stopped = try child.stop_until(raktar_host.Deadline.after(0))
+    let disposed = try child.dispose()
+    if stopped.is_err() || disposed.is_err() {
+        std.sys.Stdio.eprintln("The server could not stop a read worker.")
+        fail_server_switch(flag)
+        fail std.sys.io(.BrokenPipe, "read cleanup")
+    }
+    result?
+}
+
+priv fn host_read(plan: ReadPlan, link: Link) -> Reply needs { Workers } {
+    let result = provide { std.sys.Env.Fixed(link.variables.clone()) } {
+        let attempted: Option<Reply> = try run_reader(plan, link.flag)
+        attempted
+    }
+    if result is .Some(reply) { return reply }
+    if closed_switch(link.flag) { return Reply { close: true } }
+    if plan.route == .FileContentRead { return preview_failure(plan, .{ reason: .FileAccessFailed }) }
+    failure(plan.name, plan.id, problem(.InvalidRequest, raktar_git.ReadError.GitError.reason()))
+}

@@ -70,6 +70,7 @@ pub fn run(config: raktar_runtime.Options) -> raktar_runtime.ShutdownReport
 
 pub fn main() -> u8 {
     provide { ServerHost, raktar_runtime.Control.Inherited, raktar_interfaces.Live, AddressLookup.Live } {
+        if std.sys.Env.arg(0) == .Some(READ_WORKER) { return read_worker() }
         match try run(options(manual_home())) {
             .Ok(report) => if report.forced { raktar_runtime.EXIT_STARTUP } else { 0 },
             .Err(problem) => {

@@ -16,6 +16,17 @@ The app can send commands after the readiness report.
 Use `raktar_server.run` with a control channel to run the server in a process that you supply.
 The server has five seconds to close the listener, workers and database.
 
+## Run file and Git reads
+
+After it checks access, the server sends one read plan to a copy of its executable through a private pipe.
+The copy uses the same file checks, allowed roots and Git timeouts. The preview deadline is ten seconds.
+Git runs in the same process group or Windows job as the copy.
+Stop ends the group and waits for the copy to exit before the connection closes.
+
+When you embed the server, handle `raktar_server.READ_WORKER` as the first argument before starting the server.
+Call `raktar_server.read_worker()` with `ServerHost` and return its exit code.
+The standard server executable handles this argument itself.
+
 ## Report network addresses
 
 Loopback mode skips discovery and reports an empty list.

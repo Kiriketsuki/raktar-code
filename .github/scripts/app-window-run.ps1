@@ -45,6 +45,7 @@ $modules = @(
     'run-file-diff.ps1',
     'run-quiet-wait.ps1',
     'run-scroll-bars.ps1',
+    'run-window-frame-and-clock.ps1',
     'main.ps1'
 )
 foreach ($module in $modules) {

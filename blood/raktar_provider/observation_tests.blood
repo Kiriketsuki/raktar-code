@@ -128,23 +128,23 @@ priv fn check_mixed_request(mut failures: Vec<str>) needs { ProviderHost, std.r#
     worker.permission = .AcceptEdits
     let first = r#"{"sessionUpdate":"tool_call","toolCallId":"e","kind":"edit","locations":[{"path":"before"}]}"#
     session_update(mut worker, first, 0)?
-    let update = """
-        {"sessionUpdate":"tool_call_update","toolCallId":"e","kind":"read",
-         "locations":[{"path":"ignored","line":"1"}],"rawInput":{"path":"also-ignored"}}
-        """
-    session_update(mut worker, update, 1)?
+    let update = r#"{"sessionUpdate":"tool_call_update","toolCallId":"e","kind":"read""#
+    let fields = r#""locations":[{"path":"ignored","line":"1"}],"rawInput":{"path":"also-ignored"}}"#
+    session_update(mut worker, "$update,$fields", 1)?
     assert marks_has(worker.marks, "e")
     let request = permission("""
         {"toolCallId":"e","locations":[{"path":"good"},{"path":"meta","_meta":7},{"path":3}],
          "content":[{"type":"diff","path":"old","oldText":false,"newText":"x"},
                     {"type":"diff","path":"missing"},{"type":"diff","path":"good","newText":"x"},
-                    {"type":"content","path":"block"},{"type":"diff","path":"meta","newText":1}],
+                    {"type":"content","path":"block"},{"type":"diff","path":"meta","newText":1},
+                    {"type":"diff","path":"after","newText":"y"}],
          "rawInput":{"filePath":"input"}}
         """)?
     worker_permission(mut worker, request, at(2), TestPorts {})?
     assert worker.items[0].item_type == .FileChange
-    assert worker.items[0].body.changed_files == ["before", "good", "input"]
-    check_request_names(worker, "Mixed request", ["before", "good", "meta", "old", "missing", "input"], mut failures)?
+    assert worker.items[0].body.changed_files == ["before", "good", "after", "input"]
+    let names = ["before", "good", "meta", "old", "missing", "after", "input"]
+    check_request_names(worker, "Mixed request", names, mut failures)?
 }
 
 test "an idle disconnect publishes a safe worker error without failing the finished turn" {

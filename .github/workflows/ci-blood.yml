@@ -687,7 +687,7 @@ jobs:
               throw "Blood ran $executed $Package tests. Expected $ExpectedTests."
             }
           }
-          Test-BloodPackage windows_host 8 $false
+          Test-BloodPackage windows_host 9 $false
           Test-BloodPackage raktar_interfaces 16 $true
           Test-BloodPackage raktar_onboarding 129 $true
           $env:RAKTAR_PROVIDER_REPORT = Join-Path $env:RUNNER_TEMP 'provider-cases.txt'

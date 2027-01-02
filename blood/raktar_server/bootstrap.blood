@@ -25,6 +25,19 @@ priv fn bind_once(move setup: Setup) -> Result<Running, raktar_runtime.Failure> 
 }
 
 priv fn starter(move host: HostFacts) -> std.sync.Mutex<Option<Starter>>
+    needs { Workers, AddressLookup, std.sys.Signals } fails { raktar_runtime.Failure } {
+    if std.os.target() is .Windows { return spawn_starter(move host)? }
+    // This thread predates the runtime watcher. Its listener and backend must inherit the same blocked signals.
+    let .Ok(mask) = try std.sys.Signals.open([.Int, .Term]) else { fail raktar_runtime.Failure.Launch }
+    let stage = try spawn_starter(move host)
+    if (try mask.close()).is_err() {
+        if move stage is .Ok(ready) { cancel_starter(move ready) }
+        fail raktar_runtime.Failure.Shutdown
+    }
+    stage?
+}
+
+priv fn spawn_starter(move host: HostFacts) -> std.sync.Mutex<Option<Starter>>
     needs { Workers, AddressLookup } fails { raktar_runtime.Failure } {
     let setup = Setup { input: std.sync.Channel.new<Binding>(1), host }
     let input = setup.input.sink()

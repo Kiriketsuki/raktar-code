@@ -1,5 +1,57 @@
 namespace raktar_provider
 
+priv const CLOSE_PERMISSION: str = """
+    {"sessionId":"s","toolCall":{"toolCallId":"run","kind":"execute","title":"Run"},"options":[]}
+    """
+
+priv fn check_close_log(wire: str, expected: u64) needs { std.r#test.Asserts }
+    fails { std.json.Bad, NotFound }
+{
+    let replies: u64 = 0
+    for line in wire.split("\n") {
+        if line.trim().is_empty() { continue }
+        let frame = std.json.Doc.parse(line)?
+        let root = frame.root()
+        if root.get("method").is_some() { continue }
+        replies += 1
+        assert case_text(root, "id")? == "permission-$replies"
+        assert root.get("error").is_none()
+        let outcome = case_field(case_field(root, "result")?, "outcome")?
+        assert case_text(outcome, "outcome")? == "cancelled"
+    }
+    std.r#test.assert_msg(replies == expected, "The peer received $replies of $expected cancelled replies.")
+}
+
+priv fn check_pending_close(advertised: bool) needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("pending")?
+    let caps = if advertised { r#"{"sessionCapabilities":{"close":{}}}"# } else { "{}" }
+    let script = """
+        {"calls":{"initialize":{"result":{"protocolVersion":1,"agentCapabilities":$caps,"authMethods":[]}}},
+         "turns":[{"messages":[
+           {"method":"session/request_permission","params":$CLOSE_PERMISSION,"wait":false},
+           {"method":"session/request_permission","params":$CLOSE_PERMISSION}
+         ]}]}
+        """
+    let provider = scripted_peer(script, dir.path(), log)?
+    let ports = TestPorts {}
+    let agent = Agent.new("pending", "thread", .None)
+    defer agent.dispose(mut ports)?
+    agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+    drive(mut agent, mut ports, { worker => worker.pending.len() == 2 })?
+    assert agent.worker.busy() && agent.worker.caps.session.close == advertised
+    agent.close(mut ports)?
+    assert agent.pid().is_none() && agent.worker.record.status == .Stopped
+    assert agent.worker.pending.is_empty() && agent.worker.outcome() == .Some(.Interrupted)
+    let wire = std.sys.Fs.read_text(log)?
+    check_close_log(wire, 2)?
+    assert count_lines(wire, "session/close") == (if advertised { 1 } else { 0 })
+    if advertised { assert count_lines(wire.split("session/close")[0], "cancelled") == 2 }
+}
+
 test "an orderly close waits ten seconds only on an eligible live connection" {
     let ports = TestPorts {}
     for missing in ["none", "closed", "unavailable", "answer", "setup"] {
@@ -20,6 +72,9 @@ test "an orderly close waits ten seconds only on an eligible live connection" {
         worker_tick(mut worker, at(10000), mut ports)?
         assert !worker.connected
     }
+    provide { ProviderHost } {
+        for advertised in [true, false] { check_pending_close(advertised)? }
+    }
 }
 
 priv fn dispose_group(move group: Vec<Agent>, mut ports: TestPorts)
@@ -33,7 +88,7 @@ priv fn dispose_group(move group: Vec<Agent>, mut ports: TestPorts)
 }
 
 @timeout(secs: 45)
-test "server shutdown shares a single budget across silent peers" {
+test "server shutdown cancels pending and late approvals within the shared budget for silent peers" {
     provide { ProviderHost } {
         let dir = peer_dir()?
         defer dir.close()?
@@ -45,11 +100,32 @@ test "server shutdown shares a single budget across silent peers" {
             start_scenario("silent-close", dir.path(), mut group[i], mut ports)?
             assert group[i].worker.outcome() == .Some(.Completed)
         }
+        // Only receipt of the first cancellation can trigger the request during shutdown.
+        let log = dir.join("shutdown")?
+        let script = """
+            {"turns":[{"messages":[
+              {"method":"session/request_permission","params":$CLOSE_PERMISSION,"on":{"cancelled":[
+                {"method":"session/request_permission","params":$CLOSE_PERMISSION}
+              ]}}
+            ]}]}
+            """
+        let provider = scripted_peer(script, dir.path(), log)?
+        let active = group.len()
+        group.push(Agent.new("active", "thread", .None))
+        group[active].start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+        drive(mut group[active], mut ports, { worker => !worker.pending.is_empty() })?
+        assert group[active].worker.busy() && group[active].worker.request_count == 1
         let start = raktar_host.now_ns()
         shutdown_all(mut group, mut ports, raktar_host.Shutdown.at(start))?
         assert raktar_host.now_ns() - start < 5_000_000_000
         for i in 0..group.len() {
             assert group[i].worker.record.status == .Stopped && group[i].pid().is_none()
         }
+        let worker = group[active].worker
+        assert worker.outcome() == .Some(.Interrupted) && worker.pending.is_empty()
+        assert worker.request_count == 1 && worker.items.len() == 1
+        assert worker.items[0].item_type == .Request && worker.items[0].status == .Cancelled
+        assert worker.observations.any({ event => event is .Request(r) && r.status == .Cancelled })
+        check_close_log(std.sys.Fs.read_text(log)?, 2)?
     }
 }

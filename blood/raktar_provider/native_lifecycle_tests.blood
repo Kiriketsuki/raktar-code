@@ -147,7 +147,10 @@ test "a settings edit interrupts live tools and cancels cards while a label edit
     provide { ProviderHost } {
         let dir = peer_dir()?
         defer dir.close()?
+        let log = dir.join("settings")?
         let provider = fixture_provider("approval")?
+        provider.config.arguments.push("--log")
+        provider.config.arguments.push(log.clone())
         let ports = TestPorts {}
         let agent = Agent.new("w", "thread", .None)
         defer agent.dispose(mut ports)?
@@ -163,5 +166,6 @@ test "a settings edit interrupts live tools and cancels cards while a label edit
         assert agent.pid().is_none() && agent.worker.pending.is_empty()
         assert agent.worker.outcome() == .Some(.Failed)
         assert agent.worker.items.any({ i => i.item_type == .Request && i.status == .Cancelled })
+        check_close_log(std.sys.Fs.read_text(log)?, 1)?
     }
 }

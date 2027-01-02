@@ -49,6 +49,27 @@ test "a permission request during close gets a cancellation and no card" {
         assert worker.pending.is_empty() && worker.items.is_empty()
         assert worker.outbound.len() == 2
         assert worker.outbound[1].answer && worker.outbound[1].line.contains("cancelled")
+
+        let dir = peer_dir()?
+        defer dir.close()?
+        let log = dir.join("during-close")?
+        let script = """
+            {"calls":{"session/close":{"messages":[
+              {"method":"session/request_permission","params":$CLOSE_PERMISSION}
+            ]}}}
+            """
+        let provider = scripted_peer(script, dir.path(), log)?
+        let ports = TestPorts {}
+        let agent = Agent.new("closing", "thread", .None)
+        defer agent.dispose(mut ports)?
+        agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+        finish_turn(mut agent, mut ports)?
+        agent.close(mut ports)?
+        let wire = std.sys.Fs.read_text(log)?
+        assert count_lines(wire, "session/close") == 1
+        check_close_log(wire, 1)?
+        assert agent.worker.request_count == 0 && agent.worker.pending.is_empty()
+        assert !agent.worker.items.any({ item => item.item_type == .Request })
     }
 }
 

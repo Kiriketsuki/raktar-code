@@ -1,0 +1,219 @@
+namespace raktar_provider
+
+@derive(Copy, Eq)
+priv enum ChoiceChange { BeforeStart, Queued, Started, Foreign, Restored, Reoffered, Default, Auto }
+
+priv fn choice_notice(session: str, choices: str) -> str {
+    """
+    {"method":"session/update","params":{"sessionId":"$session",
+      "update":{"sessionUpdate":"config_option_update","configOptions":$choices}}}
+    """
+}
+
+priv fn choice_script(change: ChoiceChange) -> str {
+    // The native list still includes small. Only the exact model option can rule it out.
+    let missing = choice_notice("s", model_choices("small "))
+    let offered = choice_notice("s", model_choices("small"))
+    let first = if change == .Reoffered { missing.clone() } else { "" }
+    let release = match change {
+        .Foreign => choice_notice("other", model_choices("elsewhere")),
+        .Reoffered => offered.clone(),
+        .Restored => """
+            $missing,{"method":"n","params":{},"times":$DISPATCH_NOTICES},$offered
+            """,
+        .Queued => """
+            {"method":"n","params":{},"times":$DISPATCH_NOTICES},
+            {"method":"session/request_permission","params":$CLOSE_PERMISSION,"wait":false},$missing
+            """,
+        _ => missing.clone(),
+    }
+    """
+    {"calls":{"test/release":{"silent":true,"messages":[$release,{"stderr":"$LATE_MARK"}]}},
+     "turns":[{"messages":[$first]}, {"messages":[{"text":"second answer"}]}]}
+    """
+}
+
+priv fn choice_turn(folder: str, n: u64, model: str) -> raktar_messages.StartTurn {
+    let input = turn_input(folder, n)
+    input.message.text = "message number $n"
+    input.model = model.clone()
+    input
+}
+
+priv fn first_choice(mut agent: Agent, provider: Provider, folder: str, model: str, mut ports: TestPorts)
+    needs { ProviderHost, std.r#test.Asserts } fails { ProviderError, std.sys.IoError }
+{
+    agent.start(provider, "thread", choice_turn(folder, 1, model), mut ports)?
+    finish_turn(mut agent, mut ports)?
+    assert agent.worker.outcome() == .Some(.Completed) && agent.worker.conversation.native_id == .Some("s")
+    assert agent.worker.record.status == .Ready && agent.pid().is_some()
+    let _ = agent.worker.take_observations()
+}
+
+priv fn check_choice_error(worker: Worker, input: raktar_messages.StartTurn)
+    needs { std.r#test.Asserts } fails { raktar_messages.CodecError }
+{
+    let advice = "Start a new thread with another model or use an agent that offers this model."
+    let reason = "The agent did not accept model ${input.model}. $advice"
+    check_start_error(worker, input, reason, .Some("model-unavailable"))?
+    assert worker.record.status == .Ready && worker.conversation.status == .Idle
+    assert worker.turn is .Some(turn) && turn.ordinal == 2 && worker.waiting.is_none()
+    assert worker.pending.is_empty() && worker.request_count == 0 && worker.starts == 0
+}
+
+@derive(Copy)
+priv struct ChoiceReceipt {
+    prompts: u64,
+    errors: u64,
+}
+
+priv fn choice_receipt(wire: str, failed: bool) -> ChoiceReceipt needs { std.r#test.Asserts } {
+    let prompts = count_lines(wire, "message number 2")
+    assert prompts <= 1 && count_lines(wire, "message number 1") == 1
+    assert count_lines(wire, "session/prompt") == 1 + prompts + count_lines(wire, "message number 3")
+    ChoiceReceipt { prompts, errors: if failed { 1 } else { 0 } }
+}
+
+priv fn check_choice_log(wire: str, change: ChoiceChange, failed: bool, restart: bool)
+    needs { std.r#test.Asserts } fails { std.json.Bad, NotFound }
+{
+    assert count_lines(wire, "test/release") == 1 && count_lines(wire, "session/new") == 1
+    assert count_lines(wire, "initialize") == (if restart { 2 } else { 1 })
+    assert count_lines(wire, "session/load") == (if restart { 1 } else { 0 })
+    assert !wire.contains("session/set_") && count_lines(wire, "message number 3") == (if failed { 1 } else { 0 })
+    if change == .Queued {
+        check_close_log(wire, 1)?
+        assert count_lines(wire.split("cancelled")[0], "session/prompt") == 1
+    }
+}
+
+priv fn live_choice(change: ChoiceChange) -> ChoiceReceipt needs { ProviderHost, std.r#test.Asserts }
+    fails { ProviderError, std.sys.IoError, Malformed, NotFound, std.json.Bad, raktar_messages.CodecError }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("choices")?
+    let provider = scripted_peer(choice_script(change), dir.path(), log)?
+    let ports = TestPorts {}
+    let agent = Agent.new("choices", "thread", .None)
+    defer agent.dispose(mut ports)?
+    let model = match change { .Default => "default", .Auto => "auto", _ => "small" }
+    first_choice(mut agent, provider, dir.path(), model, mut ports)?
+    let pid = agent.pid()
+    let input = choice_turn(dir.path(), 2, model)
+    let before = change is .BeforeStart | .Reoffered
+    if before { release_peer_input(mut agent)? }
+    agent.start(provider, "thread", input, mut ports)?
+    if !before {
+        assert worker_session_call_queued(agent.worker)
+        release_peer_input(mut agent)?
+    }
+    // The peer has written the update. The worker has not read it when the prefix leaves.
+    if change == .Started { start_prompt_line(mut agent)? }
+    finish_turn(mut agent, mut ports)?
+    let failed = agent.worker.outcome() == .Some(.Failed)
+    if failed { check_choice_error(agent.worker, input)? }
+    else {
+        assert agent.worker.outcome() == .Some(.Completed)
+        assert agent.worker.items.any({ item => item.body.text == .Some("second answer") })
+    }
+    let restart = failed && change == .Started
+    if restart { assert agent.pid().is_none() } else { assert agent.pid() == pid }
+    if failed {
+        agent.start(provider, "thread", choice_turn(dir.path(), 3, "default"), mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Completed) && agent.worker.record.last_error.is_none()
+    }
+    agent.close(mut ports)?
+    let wire = std.sys.Fs.read_text(log)?
+    check_choice_log(wire, change, failed, restart)?
+    choice_receipt(wire, failed)
+}
+
+@derive(Copy, Eq)
+priv enum SetupChoices { Answer, During, After, Mode, UpdateWins }
+
+priv fn setup_choices_script(change: SetupChoices) -> str {
+    let offered = model_choices("other")
+    let missing = """
+        [{"id":"model","category":"model","type":"select","currentValue":"small","options":[{"value":"small"}]}]
+        """
+    let reply = if change is .Answer | .UpdateWins { missing.clone() } else { offered.clone() }
+    let during = match change {
+        .During => choice_notice("s", missing),
+        .UpdateWins => choice_notice("s", offered),
+        .Mode => r#"{"update":{"sessionUpdate":"current_mode_update","currentModeId":"code"}}"#,
+        _ => "",
+    }
+    let after = if change == .After { "${choice_notice("s", missing)}," } else { "" }
+    """
+    {"calls":{"session/set_config_option":{"messages":[$during],"result":{"configOptions":$reply},
+      "after":[$after {"stderr":"$LATE_MARK"}]}}}
+    """
+}
+
+priv fn setup_choice(change: SetupChoices) -> ChoiceReceipt needs { ProviderHost, std.r#test.Asserts }
+    fails { ProviderError, std.sys.IoError, Malformed, NotFound, raktar_messages.CodecError }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("setup")?
+    let provider = scripted_peer(setup_choices_script(change), dir.path(), log)?
+    let ports = TestPorts {}
+    let agent = Agent.new("setup", "thread", .None)
+    defer agent.dispose(mut ports)?
+    first_choice(mut agent, provider, dir.path(), "small", mut ports)?
+    let pid = agent.pid()
+    let mode = change == .Mode
+    let input = choice_turn(dir.path(), 2, if mode { "small" } else { "large" })
+    if mode { input.work_style = .PlanOnly }
+    agent.start(provider, "thread", input, mut ports)?
+    assert agent.worker.phase == (if mode { Phase.SetMode } else { Phase.SetModel })
+    // Wait for the complete sequence, including any update after the setup reply.
+    send_setup(mut agent)?
+    expect_peer_marker(mut agent, LATE_MARK)?
+    finish_turn(mut agent, mut ports)?
+    let failed = agent.worker.outcome() == .Some(.Failed)
+    if failed { check_choice_error(agent.worker, input)? }
+    else { assert agent.worker.outcome() == .Some(.Completed) }
+    assert agent.pid() == pid
+    agent.close(mut ports)?
+    let wire = std.sys.Fs.read_text(log)?
+    assert count_lines(wire, "initialize") == 1 && count_lines(wire, "session/new") == 1
+    assert count_lines(wire, "session/set_config_option") == 1
+    assert wire.contains(if mode { r#""value":"plan""# } else { r#""value":"large""# })
+    choice_receipt(wire, failed)
+}
+
+priv fn check_valid_choices() needs { ProviderHost, std.r#test.Asserts }
+    fails { ProviderError, std.sys.IoError, Malformed, NotFound, std.json.Bad, raktar_messages.CodecError }
+{
+    let updated = setup_choice(.UpdateWins)?
+    let count = updated.prompts
+    let errors = updated.errors
+    for change in [ChoiceChange.Foreign, .Default, .Auto, .Restored, .Reoffered] {
+        let receipt = live_choice(change)?
+        count += receipt.prompts
+        errors += receipt.errors
+    }
+    std.r#test.assert_msg(count == 6 && errors == 0, "The peers received $count of 6 valid second prompts. The workers reported $errors model errors.")
+}
+
+priv fn check_withdrawn_choices() needs { ProviderHost, std.r#test.Asserts }
+    fails { ProviderError, std.sys.IoError, Malformed, NotFound, std.json.Bad, raktar_messages.CodecError }
+{
+    let before = live_choice(.BeforeStart)?
+    let queued = live_choice(.Queued)?
+    let started = live_choice(.Started)?
+    let prompts: u64 = 0
+    let errors = before.errors + queued.errors + started.errors
+    for change in [SetupChoices.Answer, .During, .After, .Mode] {
+        let receipt = setup_choice(change)?
+        prompts += receipt.prompts
+        errors += receipt.errors
+    }
+    let unexpected = before.prompts + queued.prompts + started.prompts + prompts
+    let detail = "Unexpected prompts by case. Before start ${before.prompts}, queued ${queued.prompts}, partial ${started.prompts}."
+    std.r#test.assert_msg(unexpected == 0 && errors == 7,
+        "$detail They got $prompts after setup. The workers reported $errors of 7 model errors.")
+}

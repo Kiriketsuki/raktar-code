@@ -59,8 +59,24 @@ priv fn run_join(move task: JoinTask) -> Joined needs { WorkerHost, raktar_devic
     }
 }
 
+// A saved reply can wait behind a removal or a new join. Only the current entry can open a peer.
+priv fn apply_saved_join(mut pool: Clients, id: str) -> Option<bool>
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
+    for i in 0..pool.peers.len() {
+        if pool.peers[i].link.id != id { continue }
+        if pool.peers[i].change.is_some() || !pool.peers[i].queued_changes.is_empty() { return .None }
+    }
+    let .Ok(saved) = try pool.store.load_environments() else { return .Some(false) }
+    if saved.status() is .Issue(_) { return .Some(false) }
+    for entry in saved.entries {
+        if entry.environment_id == id { return add_remote(mut pool, entry) }
+    }
+    // The save succeeded. A later Remove already retired this entry.
+    .Some(true)
+}
+
 priv fn collect_joins(mut pool: Clients, mut batch: Batch)
-    needs { WorkerHost, raktar_device.WorkerStorage } {
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
     let pending = std.mem.take(mut pool.joins)
     pending.drain_with({ move worker =>
         if worker.is_finished() { pool.arrivals.push(worker.join()) }
@@ -70,7 +86,7 @@ priv fn collect_joins(mut pool: Clients, mut batch: Batch)
     for item in move arrivals {
         let result: Answer = match item.outcome {
             .Finished(answer) => answer.clone(),
-            .Saved(entry) => match add_remote(mut pool, entry) {
+            .Saved(entry) => match apply_saved_join(mut pool, entry.environment_id) {
                 .Some(true) => .Done,
                 .Some(false) => .AccessError(.Save),
                 .None => {

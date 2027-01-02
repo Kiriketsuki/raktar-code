@@ -2,7 +2,8 @@ namespace raktar_server
 
 priv const FILE_LINE_MAX: u64 = 16_777_216
 priv const FILE_PADDING: u64 = 4_194_304
-priv const LATER_LINE: u64 = 8_388_608 + 1024
+priv const LATER_CHUNK_UNITS: u64 = 65_536
+priv const LATER_CHUNKS: u64 = 128
 priv const FILE_HEAD_UNITS: u64 = 96_000
 priv const FILE_TAIL_UNITS: u64 = 4_000
 priv const FILE_WAIT_MS: u64 = 120_000
@@ -34,10 +35,18 @@ priv struct FileHistory {
     has_older_items: bool,
 }
 
+// Spec 05 caps each message chunk. Single newlines keep the lines in one paragraph until the idle flush.
+priv fn later_chunk() -> str {
+    let line = "x".repeat(LATER_CHUNK_UNITS - 1)
+    line.push("\n")
+    line
+}
+
 priv fn file_script(later: bool) -> str needs { std.r#test.Asserts } {
     // The peer expands {n} to a single digit. Two updates share one block in the temporary script.
     let fill = "x".repeat(FILE_PADDING)
-    let more = if later { "{\"lineBytes\":$LATER_LINE}," } else { "" }
+    let chunk = std.json.encode(later_chunk())
+    let more = if later { "{\"times\":$LATER_CHUNKS,\"text\":$chunk},{\"text\":\"!\"}," } else { "" }
     let script = """
         {"turns":[{"messages":[
           {"update":{"sessionUpdate":"tool_call","toolCallId":"edit","kind":"edit",
@@ -58,7 +67,8 @@ priv fn file_script(later: bool) -> str needs { std.r#test.Asserts } {
     assert raktar_wire.FIRST_PAGE_MAX_BYTES == 524_288 && raktar_wire.HISTORY_PAGE_MAX_BYTES == 2_097_152
     std.r#test.assert_msg(script.len() + envelope.len() < raktar_wire.MAX_SUB_QUEUE_BYTES,
         "Each generated file update must fit the live window by itself.")
-    assert LATER_LINE > raktar_wire.MAX_SOCKET_FRAME_BYTES && LATER_LINE <= FILE_LINE_MAX
+    assert raktar_wire.MAX_SUB_QUEUE_BYTES < FILE_LINE_MAX
+    assert LATER_CHUNKS * LATER_CHUNK_UNITS == raktar_wire.MAX_SOCKET_FRAME_BYTES
     script
 }
 
@@ -92,6 +102,7 @@ priv fn file_frame(mut socket: raktar_transport.WebSocketClient, limit: u64) -> 
 priv fn file_overflow(mut socket: raktar_transport.WebSocketClient, id: str, after: u64) -> u64
     needs { ClientHost } fails { http.WsConnError, raktar_wire.ErrorPayload, std.json.Bad, raktar_messages.CodecError }
 {
+    errdefer std.sys.Stdio.eprintln("The $id subscription did not report a full window.")
     let last = after
     let position: Option<u64> = .None
     let limit = deadline(FILE_WAIT_MS)
@@ -123,6 +134,7 @@ priv fn file_overflow(mut socket: raktar_transport.WebSocketClient, id: str, aft
 priv fn file_pending(port: u16, pass: str) -> str
     needs { ClientHost } fails { http.WsConnError, raktar_wire.ErrorPayload, std.json.Bad, std.NotFound }
 {
+    errdefer std.sys.Stdio.eprintln("The catalog did not identify the pending file approval.")
     let catalog = open_socket(port, pass)?
     defer catalog.abort()
     subscribe(mut catalog, "catalog", "pending")?
@@ -146,9 +158,19 @@ priv fn file_pending(port: u16, pass: str) -> str
     fail invalid()
 }
 
+priv fn check_later_text(text: str) {
+    assert text.len() == raktar_wire.MAX_SOCKET_FRAME_BYTES + 1 && text.ends_with("!")
+    let expected = later_chunk()
+    for i in 0..LATER_CHUNKS {
+        let start = i * LATER_CHUNK_UNITS
+        assert text[start..start + LATER_CHUNK_UNITS] == expected
+    }
+}
+
 priv fn file_snapshot(mut socket: raktar_transport.WebSocketClient, id: str, after: u64) -> FileSnapshot
     needs { ClientHost } fails { http.WsConnError, raktar_wire.ErrorPayload, std.json.Bad }
 {
+    errdefer std.sys.Stdio.eprintln("The $id subscription did not finish the replacement snapshot.")
     let sub = raktar_wire.SubscribePayload {
         thread_id: .Some("thread"), cursor: .Some(.{ sequence: after }), wait_for_marker: true, stream_text: true,
     }
@@ -168,7 +190,9 @@ priv fn file_snapshot(mut socket: raktar_transport.WebSocketClient, id: str, aft
             assert part == 1 && std.json.encode(newest).len() < raktar_wire.FIRST_PAGE_MAX_BYTES
         } else {
             assert newest.item_type == .Message && newest.body.role == .Some(.Assistant)
-            assert part > 1 && newest.body.text is .Some(text) && text.len() > raktar_wire.MAX_SOCKET_FRAME_BYTES
+            assert part > 1
+            let .Some(text) = newest.body.text else { fail invalid() }
+            check_later_text(text)
         }
         return page
     }
@@ -291,6 +315,7 @@ priv fn file_answer(mut socket: raktar_transport.WebSocketClient, port: u16, tok
     needs { ClientHost } fails { std.Malformed, std.json.Bad, raktar_wire.ErrorPayload, raktar_transport.ClientError,
         raktar_messages.CodecError, http.WsConnError }
 {
+    errdefer std.sys.Stdio.eprintln("The $sub subscription did not resolve the recovered file approval.")
     let id = page.projection.requests[0].request_id
     let decision: raktar_messages.ApprovalDecision = if later { .Decline } else { .Approve }
     let input = client_command("answer", .AnswerRequest { thread_id: "thread", request_id: id.clone(), decision })?

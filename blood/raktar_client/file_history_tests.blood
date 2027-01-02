@@ -18,7 +18,7 @@ priv fn file_prompt() -> raktar_messages.ActivityItemRecord {
     let start = "first.txt\npart-1-"
     let head = "x".repeat(FILE_HEAD_BYTES - start.len())
     let tail = "x".repeat(FILE_TAIL_BYTES - "-2.txt".len())
-    let names = ["$start$head", "$tail-2.txt\n~/unknown.txt\nlast.txt"]
+    let names: Vec<str> = ["$start$head", "$tail-2.txt\n~/unknown.txt\nlast.txt"]
     let units = 2 * FILE_PATH_BYTES + "first.txt\npart-1--1.txt\npart-2--2.txt\n~/unknown.txt\nlast.txt".len()
     let input = std.json.object()
     input.push("omitted_path_units", std.json.Value.from_u64(units - std.text.join(names, "\n").len()))
@@ -53,7 +53,8 @@ priv fn recover_file_prompt(mut client: Supervisor, later: bool) needs { TestDev
     page.projection.thread.pending_request = .Some(.{ request_id: "check", kind: .FileChange, created_at: 4 })
     page.projection.requests = [approval("check", 4)]
     let prompt = file_prompt()
-    page.projection.items = if later { [large_answer(3, "run-1")] } else { [prompt.clone()] }
+    let newest = if later { large_answer(3, "run-1") } else { prompt.clone() }
+    page.projection.items = [move newest]
     page.has_older_items = true
     page.older_page_token = if later { .Some("prompt") } else { .Some("files") }
     send_thread_page(mut client, page, 256)?

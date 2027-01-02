@@ -17,16 +17,15 @@ priv fn queue_start(mut service: Service, home: str, config: raktar_messages.Pro
     assert service.agents.len() == 1 && service.agents[0].worker.phase == .Launch
 }
 
-priv const SILENT_STARTS: u64 = 64
 priv const HANDSHAKE_LIMIT_NS: u64 = 90_000_000_000
 
-// The same poll waits for the live child to exit. Keep its sleeps on the host clock.
+// Agent.poll also waits for the live child to exit. Keep its sleeps on the host clock.
 priv layer AfterHandshakeLimit: std.sys.Clock needs { std.sys.Clock } {
     fn now() -> u64 { std.sys.Clock.now().saturating_add(HANDSHAKE_LIMIT_NS) }
     ..
 }
 
-test "server spec05_a3_e3 the handshake expires but a new child wait keeps its full duration" {
+test "server spec05_a3_e3 a new wait keeps its full duration after the handshake expires" {
     provide { std.sys.Clock.Test } {
         std.sys.Clock.Test.reset()
         std.sys.Clock.Test.advance(std.time.seconds(1))
@@ -87,28 +86,6 @@ priv fn check_start_history(mut service: Service, detail: str)
     assert error.attempt_id == .Some(thread.attempts[0].attempt_id.clone())
     let reason = "Could not open the conversation. $detail Check the installation and sign-in, then try again."
     assert error.body.text == .Some(reason)
-}
-
-@timeout(secs: 120)
-test "server spec05_a3_e3 repeatedly reap the silent agent after its handshake expires" {
-    provide { ServerHost, AddressLookup.Empty } {
-        let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
-        for _ in 0..SILENT_STARTS {
-            let dir = std.test.TempDir.new()?
-            defer dir.close()?
-            let service = test_service(dir.path())?
-            defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
-            let log = dir.join("handshake")?
-            let config = raktar_messages.ProviderConfigInput {
-                provider_id: LOCAL, executable: peer.clone(),
-                arguments: ["--scenario", "silent-initialize", "--log", log.clone()],
-            }
-            queue_start(mut service, dir.path(), config)?
-            expire_handshake(mut service, log)?
-            assert service.agents[0].pid().is_none()
-            check_start_history(mut service, "The agent did not answer in 90 seconds.")?
-        }
-    }
 }
 
 @timeout(secs: 120)

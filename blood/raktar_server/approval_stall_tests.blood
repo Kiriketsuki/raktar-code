@@ -49,7 +49,8 @@ priv fn active_peer(c: ApprovalCase) -> u64 needs { std.sys.Fs, std.sys.Process 
 
 priv fn stalled_commit(kind: LockedWrite) needs { ServerHost, AddressLookup, ClientHost, raktar_runtime.Control }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_host.HostError, raktar_crypto.StartupError,
-        raktar_runtime.Failure, raktar_transport.ListenError, http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+        raktar_runtime.Failure, raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let dir = std.test.TempDir.new()?
     defer dir.close()?
     let c = approval_case(dir.path())?
@@ -62,6 +63,7 @@ priv fn stalled_commit(kind: LockedWrite) needs { ServerHost, AddressLookup, Cli
     defer child.dispose()?
     let after = approval_snapshot(next, choice.token)?
     check_locked_result(kind, choice.before.projection, after.projection, peer)
+    if kind == .Answer { check_approval_replay(next, choice.token, choice.before.cursor, after.projection)? }
     stop_child(mut child, c.home)?
 }
 

@@ -30,11 +30,11 @@ priv struct ApprovalSnapshot {
     projection: ApprovalView,
 }
 
-priv fn approval_snapshot(port: u16, token: str) -> ApprovalSnapshot needs { ClientHost }
+priv fn approval_snapshot(port: u16, token: str, thread: str = "thread") -> ApprovalSnapshot needs { ClientHost }
     fails { std.Malformed, std.json.Bad, http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let socket = open_socket(port, pass_for(port, token)?)?
     defer socket.abort()
-    subscribe(mut socket, "thread", "saved", r#"{"thread_id":"thread"}"#)?
+    subscribe(mut socket, "thread", "saved", "{\"thread_id\":\"$thread\"}")?
     std.json.decode<ApprovalSnapshot>(receive(mut socket, .Snapshot, "thread", "saved")?)?
 }
 
@@ -98,7 +98,7 @@ priv fn check_recovered_work(before: ApprovalView, after: ApprovalView) {
     assert notices[0].body.text.is_some() && notices[0].item_id == after.items[after.items.len() - 1].item_id
 }
 
-priv fn check_approval_replay(port: u16, token: str, cursor: u64, expected: raktar_messages.RequestStatus)
+priv fn check_approval_replay(port: u16, token: str, cursor: u64, after: ApprovalView)
     needs { ClientHost } fails { std.Malformed, std.json.Bad, raktar_messages.CodecError, http.WsConnError,
         raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let socket = open_socket(port, pass_for(port, token)?)?
@@ -106,6 +106,9 @@ priv fn check_approval_replay(port: u16, token: str, cursor: u64, expected: rakt
     let resume = "{\"thread_id\":\"thread\",\"cursor\":$cursor,\"wait_for_marker\":true}"
     subscribe(mut socket, "thread", "replay", resume)?
     let ended = Set.new<str>()
+    let cards = Set.new<str>()
+    let ids = Set.new<str>()
+    let last = cursor
     let cancelled_turn = false
     loop {
         let frame = next_frame(mut socket)?
@@ -114,18 +117,29 @@ priv fn check_approval_replay(port: u16, token: str, cursor: u64, expected: rakt
         assert frame.kind == .Update
         let update = std.json.decode<TurnUpdate>(frame.payload)?
         let event = raktar_messages.decode_event(update.event)?
+        assert event.stream == after.thread.thread_id && ids.insert(event.event_id.clone())
+        assert update.cursor == event.event_sequence && update.cursor > last
+        last = update.cursor
         match event.payload {
-            .RequestCancelled(row) | .RequestExpired(row) => {
-                assert row.status == expected && ended.insert(row.request_id.clone())
+            .RequestOpened(_) => assert false,
+            .RequestResolved(row) | .RequestCancelled(row) | .RequestExpired(row) => {
+                assert after.requests.contains(row) && ended.insert(row.request_id.clone())
+                assert row.resolved_at == .Some(event.occurred_at)
+            },
+            .ActivityItemUpdated(row) => {
+                if row.item_type != .Request { continue }
+                let .Some(id) = row.body.request_id else { fail invalid() }
+                assert after.items.contains(row) && ended.contains(id) && cards.insert(id.clone())
+                assert row.updated_at == event.occurred_at
             },
             .TurnChanged(turn) => {
-                assert turn.status == .Cancelled
+                assert turn.status == .Cancelled && !cancelled_turn
                 cancelled_turn = true
             },
             _ => (),
         }
     }
-    assert cancelled_turn && ended.len() == APPROVAL_COUNT
+    assert cancelled_turn && ended.len() == APPROVAL_COUNT && cards.len() == APPROVAL_COUNT
 }
 
 priv fn restart_with_approvals(orderly: bool) needs { Integration }
@@ -149,12 +163,15 @@ priv fn restart_with_approvals(orderly: bool) needs { Integration }
     assert before.projection.requests.len() == APPROVAL_COUNT && before.projection.thread.pending_request.is_some()
     assert before.projection.runs.len() == 2 && before.projection.runs[0].status == .Running
     assert before.projection.runs[1].status == .Queued && !before.projection.runs[1].on_hold
+    let start = raktar_host.now_ns()
     if orderly {
         stop_child(mut child, dir.path())?
     } else {
         std.sys.Process.kill(child.pid(), CRASH_SIGNAL)?
         assert !(child.wait_until(raktar_host.Shutdown.start().end)? is .Code(0))
     }
+    let elapsed = raktar_host.now_ns() - start
+    assert elapsed < STOP_LIMIT_NS
     let next = test_port()?
     let restarted = launch_server(dir.path(), next, false)?
     defer restarted.dispose()?
@@ -162,8 +179,10 @@ priv fn restart_with_approvals(orderly: bool) needs { Integration }
     let after = approval_snapshot(next, token)?
     check_recovered_work(before.projection, after.projection)
     check_approval_rows(before.projection, after.projection, expected)
-    check_approval_replay(next, token, before.cursor, expected)?
+    check_approval_replay(next, token, before.cursor, after.projection)?
     stop_child(mut restarted, dir.path())?
+    let name = if orderly { "orderly" } else { "crash" }
+    stop_report(name, "elapsed_ns=$elapsed requests=$APPROVAL_COUNT status=${std.Name.name(expected)}")?
     std.sys.Stdio.eprintln("Restart confirmed $APPROVAL_COUNT ${std.Name.name(expected)} requests and a held queue.")
 }
 

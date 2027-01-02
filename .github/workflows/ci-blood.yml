@@ -316,11 +316,13 @@ jobs:
           blood build raktar_server.main -o "$server"
           python3 raktar_crypto/bootstrap.py --check-binary "$server" | tee "$RUNNER_TEMP/server-links.log"
           export RAKTAR_SERVER_BIN="$server"
+          export RAKTAR_SERVER_REPORT="$RUNNER_TEMP/stop"
           log="$RUNNER_TEMP/blood-raktar_server.log"
+          trap 'cat "$RUNNER_TEMP"/stop-*.txt' EXIT
           blood test raktar_server 2>&1 | tee "$log"
           executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-          if [ -z "$executed" ] || [ "$executed" -lt 66 ]; then
-            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 66." >&2
+          if [ -z "$executed" ] || [ "$executed" -lt 69 ]; then
+            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 69." >&2
             exit 1
           fi
       - name: Prepare the Linux native UI toolchain
@@ -752,11 +754,16 @@ jobs:
           dumpbin /dependents $server
           if ($LASTEXITCODE -ne 0) { throw 'Server dependency report failed' }
           $env:RAKTAR_SERVER_BIN = $server
-          blood test raktar_server 2>&1 | Tee-Object -Variable lines
-          if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_server' }
+          $env:RAKTAR_SERVER_REPORT = Join-Path $env:RUNNER_TEMP 'stop'
+          try {
+            blood test raktar_server 2>&1 | Tee-Object -Variable lines
+            if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_server' }
+          } finally {
+            Get-ChildItem -LiteralPath $env:RUNNER_TEMP -Filter 'stop-*.txt' | Get-Content
+          }
           $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
-          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 61) {
-            throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 61."
+          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 63) {
+            throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 63."
           }
       - name: Run native UI tests on Windows
         if: matrix.shard == 'ui'

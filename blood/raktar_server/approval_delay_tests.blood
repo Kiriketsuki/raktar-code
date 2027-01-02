@@ -1,6 +1,6 @@
 namespace raktar_server
 
-// A worker that starts closing this late has already spent its entire reply budget.
+// This delay outlasts the normal shutdown window for a close reply.
 priv const STORE_DELAY_NS: u64 = 3_600_000_000
 priv const CHECK_CLIENT_MS: u64 = 250
 priv const WAL_WRITE_SLOT: u64 = 120
@@ -35,7 +35,8 @@ priv fn approval_case(home: str) -> ApprovalCase needs { std.sys.Net, std.sys.En
     ApprovalCase { home: home.clone(), port: test_port()?, peer, log: std.path.join(home, "peer.jsonl") }
 }
 
-priv fn open_pair(c: ApprovalCase, busy: bool = false) -> (str, ApprovalSnapshot) needs { ClientHost, raktar_crypto.Crypto, std.sys.Fs }
+priv fn open_pair(c: ApprovalCase, busy: bool = false, quiet: bool = false) -> (str, ApprovalSnapshot)
+    needs { ClientHost, raktar_crypto.Crypto, std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_crypto.StartupError, raktar_messages.CodecError,
         http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let token = desktop(c.port)?
@@ -44,6 +45,7 @@ priv fn open_pair(c: ApprovalCase, busy: bool = false) -> (str, ApprovalSnapshot
     std.sys.write_text(script, if busy { waiting } else { approval_script() })?
     register_project(c.port, token, c.home)?
     configure_peer(c.port, token, c.peer, ["--script", script.clone(), "--log", c.log.clone()])?
+    if quiet { start_quiet(c, token, script)? }
     create_dialog(c.port, token)?
     if busy {
         prompt(c.port, token)?
@@ -69,9 +71,11 @@ priv struct PeerResults {
     selected: u64 = 0,
     declined: u64 = 0,
     first_replies: u64 = 0,
+    first_cancelled: u64 = 0,
     cancelled: u64 = 0,
     replies: u64 = 0,
     closed: bool = false,
+    closes: u64 = 0,
     checking: bool = false,
     late_check: bool = false,
 }
@@ -85,9 +89,13 @@ priv fn peer_results(path: str) -> PeerResults needs { std.sys.Fs } fails { std.
         if !result.prompted { continue }
         if line.starts_with(r#"{"cwd":"#) { result.checking = true }
         if result.checking && line.contains(r#""method":"initialize""#) { result.late_check = true }
-        if line.contains("session/close") { result.closed = true }
+        if line.contains("session/close") {
+            result.closed = true
+            result.closes += 1
+        }
         if line.contains(r#""id":"permission-"#) { result.replies += 1 }
         if line.contains(r#""id":"permission-1""#) { result.first_replies += 1 }
+        if line.contains(r#""id":"permission-1""#) && line.contains(r#""outcome":"cancelled""#) { result.first_cancelled += 1 }
         if line.contains(r#""id":"permission-1""#) && line.contains(r#""outcome":"selected""#) {
             if line.contains(r#""optionId":"allow""#) { result.selected += 1 }
             if line.contains(r#""optionId":"deny""#) { result.declined += 1 }
@@ -137,7 +145,8 @@ priv fn delayed_lock(checking: bool) needs { Integration }
     let fd = std.sys.Fs.open(files.shm, .ReadWriteNoFollow)?
     defer std.sys.Fs.close(move fd)?
     std.sys.Fs.lock(fd, .RangeExclusive { start: WAL_WRITE_SLOT, len: 1 })?
-    let limit = raktar_host.Shutdown.start()
+    let start = raktar_host.now_ns()
+    let limit = raktar_host.Shutdown.at(start)
     send_line(mut child, r#"{"kind":"stop_request"}"#)?
     raktar_host.sleep_ns(STORE_DELAY_NS)
     let waiting = child.try_wait()?.is_none()
@@ -145,17 +154,23 @@ priv fn delayed_lock(checking: bool) needs { Integration }
     let live = server_children(child.pid())?.len()
     std.sys.Fs.lock(fd, .RangeUnlock { start: WAL_WRITE_SLOT, len: 1 })?
     wait_stopped(mut child, c.home, limit)?
+    let elapsed = raktar_host.now_ns() - start
+    assert !limit.end.is_expired()
     let next = test_port()?
     let restarted = launch_server(c.home, next, false)?
     defer restarted.dispose()?
     let after = approval_snapshot(next, token)?
     check_approval_rows(before.projection, after.projection, .Cancelled)
     check_recovered_work(before.projection, after.projection)
+    check_approval_replay(next, token, before.cursor, after.projection)?
     stop_child(mut restarted, c.home)?
     std.sys.Stdio.eprintln("Before the lock cleared the server had $live live children and the peer saw ${peer.replies} replies.")
     assert waiting
     assert peer.closed
+    assert peer.first_cancelled == 1 && peer.cancelled == 1 && peer.replies == APPROVAL_COUNT
     assert live == 0 && !peer.late_check
+    let name = if checking { "wal-check" } else { "wal" }
+    stop_report(name, "elapsed_ns=$elapsed exit=0 replies=${peer.replies} children=$live")?
 }
 
 @target(os: "linux")

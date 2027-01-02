@@ -87,7 +87,9 @@ priv fn hold_until_exit(kind: LockedWrite) needs { Integration }
     send_line(mut child, r#"{"kind":"stop_request"}"#)?
     let checked = wait_for_exit(probes[0], raktar_host.Deadline.from_start(start, CHECK_EXIT_NS))?
     let stopped = wait_for_exit(active[0], .{ end_ns: limits.end.end_ns - EXIT_MARGIN_NS })?
+    // Allow time to report a late exit. The assertion still enforces the server limit.
     let status = child.wait_until(raktar_host.Deadline.from_start(start, PARENT_WAIT_NS))?
+    let elapsed = raktar_host.now_ns() - start
     let reported = saw_store_failure(mut child)?
     std.sys.Fs.lock(fd, .RangeUnlock { start: WAL_WRITE_SLOT, len: 1 })?
     assert checked && stopped
@@ -97,7 +99,12 @@ priv fn hold_until_exit(kind: LockedWrite) needs { Integration }
     defer restarted.dispose()?
     let after = approval_snapshot(next, token)?
     check_locked_result(kind, before.projection, after.projection, peer_results(c.log)?)
+    if kind != .Rename { check_approval_replay(next, token, before.cursor, after.projection)? }
     stop_child(mut restarted, c.home)?
+    let name = match kind { .Rename => "rename", .Answer => "answer", .Final => "final" }
+    stop_report("locked-$name", "elapsed_ns=$elapsed exit=1 check=gone agent=gone")?
+    std.sys.Stdio.eprintln("The blocked $name stop took $elapsed ns.")
+    assert elapsed < STOP_LIMIT_NS
 }
 
 priv fn check_locked_result(kind: LockedWrite, before: ApprovalView, after: ApprovalView, peer: PeerResults)

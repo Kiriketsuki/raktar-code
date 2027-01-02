@@ -145,6 +145,16 @@ priv fn sample_targets() -> Map<str, Target> {
 }
 
 test "incomplete or malformed compiler reports fail the guard" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        std.sys.Env.Test.unset("PATH")
+        let missing = try inspect_resolved("/store", FIXTURE)
+        assert missing is .Err(.Io { .. })
+        fixture(["raktar_core"])?
+        let deps = try inspect_resolved("/store", FIXTURE, .Callers(0), true)
+        assert deps is .Err(.Report { query: "map --deps", reason }) && reason.contains("blood")
+        let names = try inspect_resolved("/store", FIXTURE, .Callers(1))
+        assert names is .Err(.Report { query: "map --names", reason }) && reason.contains("blood")
+    }
     let packages: Vec<PackageInfo> = []
     for report in ["", "{}", r#"{"deps":[],"skipped":1}"#] {
         assert (try resolved_edges(packages, report)) is .Err(.Report { .. })

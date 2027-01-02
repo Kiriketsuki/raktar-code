@@ -1,0 +1,78 @@
+namespace raktar_server
+
+// The queue is durable before the peer closes stdout. Hold the transport error until Stop closes admission.
+priv fn serve_lost_turn(home: str) needs { ServerHost, AddressLookup, raktar_runtime.Control }
+    fails { raktar_runtime.Failure } {
+    let stage = starter(host_facts(VERSION))?
+    let report = provide { Environment(move stage) } {
+        provide { HoldExitActivity("queue"), ReportExpiry } { raktar_runtime.run(options(home), ActionCheck {})? }
+    }
+    assert report.cause == .StopRequest && !report.forced
+}
+
+priv fn check_lost_turn(before: ApprovalView, after: ApprovalView, elapsed: u64)
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let errors = [row.clone() for row in after.items if row.item_type == .Error]
+    let notices = [row.clone() for row in after.items if row.item_type == .Notice]
+    let expired = [row.clone() for row in after.requests if row.status == .Expired]
+    let run = after.runs[0]
+    let outcome = "run=${std.Name.name(run.status)} errors=${errors.len()} notices=${notices.len()} expired=${expired.len()}"
+    stop_report("disconnect", "elapsed_ns=$elapsed exit=0 $outcome hold=${after.runs[1].on_hold} agent=gone")?
+    assert after.thread.status == .Failed && after.thread.pending_request.is_none() && after.runs.len() == 2
+    assert run.status == .Failed && run.run_id == before.runs[0].run_id && run.completed_at.is_some()
+    assert after.attempts.any({ row => row.status == .Failed && run.current_attempt == .Some(row.attempt_id.clone()) })
+    assert errors.len() == 1 && notices.is_empty() && errors[0].body.error_code == .Some("transport")
+    assert errors[0].run_id == .Some(run.run_id.clone()) && errors[0].attempt_id == run.current_attempt
+    assert errors[0].body.text is .Some(detail) && detail.contains("The agent connection failed.")
+    assert after.runs[1].status == .Queued && after.runs[1].on_hold && after.runs[1].queued_message == before.runs[1].queued_message
+    assert after.requests.len() == APPROVAL_COUNT && expired.len() == APPROVAL_COUNT
+    for row in expired {
+        assert row.decision.is_none() && row.resolved_at.is_some()
+        check_approval_item(before, after, row.request_id, .Failed)
+    }
+}
+
+priv fn stop_lost_turn() needs { Integration }
+    fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError,
+        raktar_crypto.StartupError, raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let c = approval_case(dir.path())?
+    c.peer = std.sys.Process.self_path()?
+    isolate_peer(mut c)?
+    let server = launch_delayed(c)?
+    defer server.dispose()?
+    let token = desktop(c.port)?
+    register_project(c.port, token, c.home)?
+    configure_gate(c, token, "disconnect")?
+    create_dialog(c.port, token)?
+    wait_for_approvals(c.port, token)?
+    let before = approval_snapshot(c.port, token)?
+    let agent = active_peer(c, .Some(server.pid()))?
+    assert before.projection.requests.len() == APPROVAL_COUNT && !before.projection.runs[1].on_hold
+    std.sys.write_text(std.path.join(c.home, GATED_RELEASE), "disconnect")?
+    assert server.read_control_within(START_NS)? is .Message(saved) && saved == EXIT_ACTIVITY
+    assert raktar_host.owner_alive(agent)?
+    let start = raktar_host.now_ns()
+    send_line(mut server, r#"{"kind":"stop_request"}"#)?
+    wait_stopped(mut server, c.home, raktar_host.Shutdown.at(start))?
+    let elapsed = raktar_host.now_ns() - start
+    assert elapsed < STOP_LIMIT_NS && !raktar_host.owner_alive(agent)?
+    let next = test_port()?
+    let restarted = launch_server(c.home, next, false)?
+    defer restarted.dispose()?
+    let after = approval_snapshot(next, token)?
+    check_lost_turn(before.projection, after.projection, elapsed)?
+    check_approval_replay(next, token, before.cursor, after.projection, .None, .Failed, .None, true)?
+    stop_child(mut restarted, c.home)?
+}
+
+@timeout(secs: 120)
+test "05 B41 a live peer disconnect during the error save expires both approvals and keeps the next message on hold" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(GATED_PEER) is .Some(path) { run_gated_peer(path)? }
+        else if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_lost_turn(home)? }
+        else { stop_lost_turn()? }
+    }
+}

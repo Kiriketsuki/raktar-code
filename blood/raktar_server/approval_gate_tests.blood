@@ -29,15 +29,22 @@ priv fn gate_permission(n: u64) needs { std.sys.Stdio } fails { std.sys.IoError,
 
 priv fn gate_prompt(home: str, mode: str, id: str)
     needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, raktar_host.HostError } {
-    if mode == "live" {
+    if mode is "live" | "disconnect" {
         for i in 1..(APPROVAL_COUNT + 1) { gate_permission(i)? }
     }
     std.sys.write_text(std.path.join(home, GATED_READY), "ready")?
     wait_gate(home, GATED_RELEASE)?
+    if mode == "disconnect" {
+        std.sys.write_text(std.path.join(home, GATED_WRITTEN), "disconnect")?
+        std.sys.Fs.close(std.os.from_raw(PEER_STDOUT))?
+        raktar_host.sleep_ns(START_NS)
+        return
+    }
     if mode != "live" {
         gate_permission(1)?
+        if mode == "pair" { gate_permission(APPROVAL_COUNT)? }
         for _ in 0..TAIL_NOTICES { raktar_host.write_control(r#"{"jsonrpc":"2.0","method":"n","params":{}}"#)? }
-        if mode == "exit" { std.sys.Process.exit(7) }
+        if mode is "exit" | "pair" | "writer" { std.sys.Process.exit(7) }
     }
     let text = if mode == "live" { "Already complete" } else { "A complete last line" }
     let content = "{\"type\":\"text\",\"text\":\"$text\"}"
@@ -92,9 +99,12 @@ priv fn configure_gate(c: ApprovalCase, token: str, mode: str) needs { Integrati
             .{ name: GATED_MODE, sensitive: false, value: .Some(mode.clone()) },
         ],
     }
-    if mode != "live" {
+    if !(mode is "live" | "disconnect") {
         let marker = std.path.join(c.home, "active")
-        let wrap = r#"if [ -f "$1" ]; then trap '' TERM; sleep 20 & fi; shift; exec "$@""#
+        let wrap = if mode == "writer" {
+            // Let the leader finish first. The survivor then writes valid notices until the group ends.
+            r#"if [ -f "$1" ]; then trap '' TERM; (while [ ! -f "$1-write" ]; do sleep 0.01; done; echo '{"jsonrpc":"2.0","method":"n","params":{}}'; touch "$1-busy"; exec yes '{"jsonrpc":"2.0","method":"n","params":{}}') & fi; shift; exec "$@""#
+        } else { r#"if [ -f "$1" ]; then trap '' TERM; sleep 20 & fi; shift; exec "$@""# }
         config.executable = "/bin/sh"
         config.arguments = ["-c", wrap, "peer", marker, std.sys.Process.self_path()?, selector.clone()]
     }

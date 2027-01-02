@@ -3,13 +3,13 @@ namespace raktar_server
 priv const EXIT_ACTIVITY: str = r#"{"stage":"exit_activity"}"#
 
 // Stop after the error item reaches storage but before the backend submits the turn result.
-priv layer HoldExitActivity: raktar_runtime.Server needs { raktar_runtime.Server, std.sys.Stdio } {
+priv layer HoldExitActivity(move trigger: str): raktar_runtime.Server needs { raktar_runtime.Server, std.sys.Stdio } {
     let armed: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     let held: std.sync.Mutex<Option<raktar_runtime.StoreReply>> = std.sync.Mutex.new(Option.None)
 
     fn reply(move response: raktar_runtime.StoreReply) {
         if response.result is .Ok(.Outcome(saved)) {
-            if saved.record.command_id == "answer" { armed.store(true, .Release) }
+            if saved.record.command_id == trigger { armed.store(true, .Release) }
             if armed.load(.Acquire) && saved.record.command_name == "record_activity" && saved.record.target == "thread" {
                 armed.store(false, .Release)
                 held.with { slot => slot = .Some(response.clone()) }
@@ -182,7 +182,7 @@ test "05 E4 an exit observed before stop still ends the turn when the error save
         if std.sys.Env.var(SLOW_HOME) is .Some(home) {
             let stage = starter(host_facts(VERSION))?
             let report = provide { Environment(move stage) } {
-                provide { HoldExitActivity, ReportExpiry } { raktar_runtime.run(options(home), ActionCheck {})? }
+                provide { HoldExitActivity("answer"), ReportExpiry } { raktar_runtime.run(options(home), ActionCheck {})? }
             }
             assert report.cause == .StopRequest && !report.forced
         } else { exit_during_stop(false, true, true)? }

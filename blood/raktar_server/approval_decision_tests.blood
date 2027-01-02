@@ -1,7 +1,7 @@
 namespace raktar_server
 
 @derive(Copy, Eq)
-priv enum ChoiceStage { Unclaimed, Queued, Delayed, Completed }
+priv enum ChoiceStage { Unclaimed, Queued, Delayed, Completed, Fatal }
 
 priv const SECOND_ID: str = "answer-second"
 
@@ -19,7 +19,8 @@ priv layer TwoChoices(move home: str, mode: ChoiceStage): raktar_runtime.Server
     fn request() -> Option<raktar_runtime.StoreRequest> {
         let next = raktar_runtime.Server.request()
         if next is .Some(r) && r.value is .Complete { .. } && claimed.load(.Acquire) { queued.store(true, .Release) }
-        if mode == .Unclaimed && next is .Some(r) && r.value is .Commit(batch) && batch.command.command_id == SECOND_ID {
+        if mode is .Unclaimed | .Fatal && next is .Some(r) && r.value is .Commit(batch) && batch.command.command_id == SECOND_ID {
+            if mode == .Fatal { block_listener() }
             choice_stage("before_save", claimed.load(.Acquire), queued.load(.Acquire))
             return .None
         }
@@ -47,6 +48,7 @@ priv layer TwoChoices(move home: str, mode: ChoiceStage): raktar_runtime.Server
     }
 
     fn stop(cause: raktar_runtime.StopCause, limits: raktar_host.Shutdown) fails { raktar_runtime.Failure } {
+        if mode == .Fatal { assert cause == .Failure }
         raktar_runtime.Server.stop(cause, limits)?
         if held.with({ slot => slot.take() }) is .Some(reply) { raktar_runtime.Server.reply(move reply) }
     }
@@ -55,7 +57,7 @@ priv layer TwoChoices(move home: str, mode: ChoiceStage): raktar_runtime.Server
 
 priv fn serve_choices(home: str, mode: ChoiceStage) needs { ServerHost, AddressLookup, raktar_runtime.Control }
     fails { raktar_runtime.Failure } {
-    let stage = starter(host_facts(VERSION))?
+    let stage = provide { HoldListener } { starter(host_facts(VERSION))? }
     let result = provide { Environment(move stage) } {
         provide { TwoChoices(home.clone(), mode), ReportExpiry } { try raktar_runtime.run(options(home), ActionCheck {}) }
     }
@@ -65,7 +67,8 @@ priv fn serve_choices(home: str, mode: ChoiceStage) needs { ServerHost, AddressL
         return
     }
     let .Err(problem) = result else { fail raktar_runtime.Failure.Shutdown }
-    assert problem is .Shutdown
+    if mode == .Fatal { assert problem is .Control }
+    else { assert problem is .Shutdown }
     std.sys.Process.exit(problem.exit_code())
 }
 
@@ -101,7 +104,7 @@ priv fn queue_side(c: ApprovalCase, mut server: raktar_host.Child, token: str)
 priv fn stage_choices(c: ApprovalCase, mut server: raktar_host.Child, token: str, before: ApprovalView, mode: ChoiceStage)
     -> str needs { Integration } fails { std.sys.IoError, std.Malformed, raktar_host.HostError,
         raktar_messages.CodecError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
-    if mode == .Unclaimed { queue_side(c, mut server, token)? }
+    if mode is .Unclaimed | .Fatal { queue_side(c, mut server, token)? }
     block_write(c, token, .Answer, before)?
     if mode == .Unclaimed { std.sys.write_text(std.path.join(c.home, "side"), "release")? }
     assert server.read_control_within(START_NS)? is .Message(choice) && choice == CHOICE_COMMITTED
@@ -119,7 +122,7 @@ priv fn stage_choices(c: ApprovalCase, mut server: raktar_host.Child, token: str
         queued_post(c, token, "answer-approval-request", input, SECOND_ID)?
     }
     std.sys.write_text(std.path.join(c.home, "choice"), "release")?
-    let expected = match mode { .Unclaimed => "before_save", .Completed => "turn_ended", _ => "after_save" }
+    let expected = match mode { .Unclaimed | .Fatal => "before_save", .Completed => "turn_ended", _ => "after_save" }
     let .Message(write) = server.read_control_within(START_NS)? else { fail invalid() }
     assert write.contains("\"stage\":\"$expected\"")
     let claimed = write.contains("\"claimed\":true")
@@ -155,6 +158,16 @@ priv fn verify_choices(port: u16, token: str, before: ApprovalSnapshot, after: A
     }
 }
 
+// Invalid control input closes the bridge immediately. Keep the listener out until the backend reaps the peer.
+priv fn end_choices(c: ApprovalCase, mut server: raktar_host.Child, agent: u64, mode: ChoiceStage)
+    needs { Integration } fails { std.sys.IoError, raktar_host.HostError } {
+    if mode != .Fatal { return send_line(mut server, r#"{"kind":"stop_request"}"#)? }
+    send_line(mut server, r#"{"kind":"invalid_control"}"#)?
+    let gone = wait_for_exit(agent, raktar_host.Deadline.after(CHECK_EXIT_NS))?
+    std.sys.write_text(std.path.join(c.home, "poll-release"), "release")?
+    assert gone
+}
+
 priv fn stop_choices(mode: ChoiceStage) needs { Integration }
     fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow, std.json.Bad,
         raktar_crypto.StartupError, raktar_host.HostError, raktar_transport.ListenError,
@@ -172,7 +185,7 @@ priv fn stop_choices(mode: ChoiceStage) needs { Integration }
     assert raktar_host.owner_alive(agent)?
     let pids = if std.os.target() is .Windows { windows_peers(c)? } else { server_children(server.pid())? }
     let start = raktar_host.now_ns()
-    send_line(mut server, r#"{"kind":"stop_request"}"#)?
+    end_choices(c, mut server, agent, mode)?
     let status = server.wait_until(raktar_host.Deadline.from_start(start, PARENT_WAIT_NS))?
     let elapsed = raktar_host.now_ns() - start
     let .Code(code) = status else { fail invalid() }
@@ -180,6 +193,7 @@ priv fn stop_choices(mode: ChoiceStage) needs { Integration }
     let seen = peer_results(c.log)?
     std.sys.Stdio.eprintln("Stop took $elapsed ns. Exit $code. Owner present=$owner. Replies=${seen.replies}. $actions")
     if mode is .Queued | .Unclaimed { assert code == 1 && saw_store_failure(mut server)? }
+    else if mode == .Fatal { assert code == 1 }
     else { assert code == 0 }
     assert !owner
     for pid in pids { assert !raktar_host.owner_alive(pid)? }
@@ -189,8 +203,10 @@ priv fn stop_choices(mode: ChoiceStage) needs { Integration }
     let after = approval_snapshot(next, token)?
     verify_choices(next, token, before, after.projection, mode)?
     stop_child(mut restarted, c.home)?
-    let name = match mode { .Unclaimed => "unclaimed", .Queued => "queued", .Delayed => "delayed", .Completed => "completed" }
-    let second = match mode { .Unclaimed => "expired", .Completed => "cancelled", _ => "declined" }
+    let name = match mode {
+        .Unclaimed => "unclaimed", .Queued => "queued", .Delayed => "delayed", .Completed => "completed", .Fatal => "fatal",
+    }
+    let second = match mode { .Unclaimed | .Fatal => "expired", .Completed => "cancelled", _ => "declined" }
     let first = "selected=${seen.selected} first_cancelled=${seen.first_cancelled} second_declined=${seen.second_declined}"
     let other = "cancelled=${seen.cancelled} replies=${seen.replies} saved=approve second=$second agent=gone"
     stop_report("choice-$name", "elapsed_ns=$elapsed exit=$code $actions $first $other")?
@@ -199,6 +215,14 @@ priv fn stop_choices(mode: ChoiceStage) needs { Integration }
     if mode == .Completed { assert seen.replies == APPROVAL_COUNT && seen.cancelled == 1 }
     else if mode == .Delayed { assert seen.replies == APPROVAL_COUNT && seen.second_declined }
     else { assert seen.replies == 1 }
+}
+
+@timeout(secs: 120)
+test "05 B38 a fatal stop during the second save returns the first decision before the listener resumes" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_choices(home, .Fatal)? }
+        else { stop_choices(.Fatal)? }
+    }
 }
 
 @timeout(secs: 120)

@@ -1,7 +1,9 @@
 namespace raktar_server
 
 @derive(Copy, Eq)
-priv enum BusyWrite { Settings, Check, Conversation, WalCheck }
+priv enum BusyWrite { Settings, Check, Conversation, WalCheck, TurnRead }
+
+priv fn settings_stop(mode: BusyWrite) -> bool { mode is .Settings | .TurnRead }
 
 priv const SIDE_COMMITTED: str = r#"{"stage":"side_committed"}"#
 priv const CHOICE_COMMITTED: str = r#"{"stage":"choice_committed"}"#
@@ -24,6 +26,8 @@ priv fn wait_for_parent(home: str, name: str, stage: str) needs { std.sys.Fs, st
 priv layer CrossedWrites(move home: str, mode: BusyWrite): raktar_runtime.Server
     needs { raktar_runtime.Server, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let armed: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let error_saved: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let read_id: std.sync.Mutex<Option<str>> = std.sync.Mutex.new(Option.None)
     let held: std.sync.Mutex<Option<raktar_runtime.StoreReply>> = std.sync.Mutex.new(Option.None)
 
     fn reply(move response: raktar_runtime.StoreReply) {
@@ -35,19 +39,35 @@ priv layer CrossedWrites(move home: str, mode: BusyWrite): raktar_runtime.Server
                 armed.store(true, .Release)
             }
             // Stop after the ordinary settings close but before the backend submits the turn end.
-            if mode == .Settings && armed.load(.Acquire) && saved.record.command_name == "record_activity" &&
+            if settings_stop(mode) && armed.load(.Acquire) && saved.record.command_name == "record_activity" &&
                 saved.record.target == "thread" {
-                held.with { slot => slot = .Some(response.clone()) }
-                signal_stage(DIRECT_WRITE)
-                return
+                if mode == .TurnRead { error_saved.store(true, .Release) }
+                else {
+                    held.with { slot => slot = .Some(response.clone()) }
+                    signal_stage(DIRECT_WRITE)
+                    return
+                }
             }
+        }
+        if mode == .TurnRead && read_id.with({ id => id.is_some() }) && response.result is .Ok(.Command(.None)) {
+            held.with { slot => slot = .Some(response.clone()) }
+            signal_stage(DIRECT_WRITE)
+            return
         }
         raktar_runtime.Server.reply(move response)
     }
 
     fn request() -> Option<raktar_runtime.StoreRequest> {
         let next = raktar_runtime.Server.request()
-        if !armed.load(.Acquire) || mode == .Settings { return next }
+        if mode == .TurnRead && error_saved.load(.Acquire) && next is .Some(req) {
+            if req.value is .ReadCommand(id) { read_id.with { slot => slot = .Some(id.clone()) } }
+            if req.value is .Commit(batch) && read_id.with({ id => id.is_some() }) {
+                assert batch.command.command_name == "turn_ended"
+                assert read_id.with({ id => id.take() }) == .Some(batch.command.command_id.clone())
+                error_saved.store(false, .Release)
+            }
+        }
+        if !armed.load(.Acquire) || settings_stop(mode) { return next }
         let .Some(request) = next else { return .None }
         let .Commit(batch) = request.value else { return next }
         if mode == .Conversation {
@@ -75,7 +95,7 @@ priv fn serve_crossing(home: str, mode: BusyWrite) needs { ServerHost, AddressLo
     let result = provide { Environment(move stage) } {
         provide { CrossedWrites(home.clone(), mode), ReportExpiry } { try raktar_runtime.run(options(home), ActionCheck {}) }
     }
-    if mode == .Settings {
+    if settings_stop(mode) {
         let report = result?
         assert report.cause == .StopRequest && !report.forced
         return
@@ -148,7 +168,7 @@ priv fn crossing_exit(c: ApprovalCase, mut child: raktar_host.Child, mode: BusyW
     while !early.is_expired() && peer_results(c.log)?.replies < APPROVAL_COUNT { raktar_host.sleep_ns(POLL_NS) }
     let seen = peer_results(c.log)?
     let replies = raktar_host.now_ns() - start
-    if mode == .Settings {
+    if settings_stop(mode) {
         wait_stopped(mut child, c.home, raktar_host.Shutdown.at(start))?
     } else {
         let status = child.wait_until(raktar_host.Deadline.from_start(start, PARENT_WAIT_NS))?
@@ -207,7 +227,7 @@ priv fn check_crossing(mode: BusyWrite) needs { Integration }
     queue_crossing(c, mut child, token, before.projection, mode)?
     let active = if std.os.target() is .Windows { windows_peers(c)? } else { server_children(child.pid())? }
     let prior = peer_results(c.log)?
-    if mode == .Settings { assert prior.replies == APPROVAL_COUNT }
+    if settings_stop(mode) { assert prior.replies == APPROVAL_COUNT }
     else { assert prior.replies == 0 && active.contains(agent) && active.len() == OVERLAP_AGENTS }
     let elapsed = stop_crossing(c, mut child, mode)?
     assert !raktar_host.owner_alive(agent)?
@@ -216,13 +236,16 @@ priv fn check_crossing(mode: BusyWrite) needs { Integration }
     let restarted = launch_server(c.home, next, false)?
     defer restarted.dispose()?
     let after = approval_snapshot(next, token)?
-    let remaining: raktar_messages.RequestStatus = if mode == .Settings { .Cancelled } else { .Expired }
+    let remaining: raktar_messages.RequestStatus = if settings_stop(mode) { .Cancelled } else { .Expired }
     let choice = Choice { token, before, request_id }
-    if mode == .Settings {
+    if settings_stop(mode) {
         let status = std.Name.name(after.projection.runs[0].status)
         let notices = [row.clone() for row in after.projection.items if row.item_type == .Notice]
         let errors = [row.clone() for row in after.projection.items if row.item_type == .Error]
-        stop_report("settings-result", "elapsed_ns=$elapsed run=$status errors=${errors.len()} notices=${notices.len()}")?
+        let report = if mode == .TurnRead { "turn-read" } else { "settings-result" }
+        let queued = std.Name.name(after.projection.runs[1].status)
+        let hold = after.projection.runs[1].on_hold
+        stop_report(report, "elapsed_ns=$elapsed run=$status errors=${errors.len()} notices=${notices.len()} next=$queued hold=$hold")?
         check_settings_failure(choice.before.projection, after.projection)
         check_approval_replay(next, choice.token, choice.before.cursor, after.projection, .Some("locked"), .Failed)?
     } else {
@@ -231,10 +254,18 @@ priv fn check_crossing(mode: BusyWrite) needs { Integration }
     }
     check_choice_rows(choice, after.projection, .Approve, remaining)
     stop_child(mut restarted, c.home)?
-    let name = match mode { .Settings => "settings-choice", .Check => "check-write",
+    let name = match mode { .Settings => "settings-choice", .TurnRead => "turn-read-choice", .Check => "check-write",
         .Conversation => "conversation-write", .WalCheck => "wal-check-write" }
-    let exit = if mode == .Settings { 0u64 } else { 1u64 }
+    let exit = if settings_stop(mode) { 0u64 } else { 1u64 }
     stop_report(name, "elapsed_ns=$elapsed exit=$exit selected=1 cancelled=1 agents=gone remaining=${std.Name.name(remaining)}")?
+}
+
+@timeout(secs: 120)
+test "05 B207 Stop during the turn end read keeps the next message on hold" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_crossing(home, .TurnRead)? }
+        else { check_crossing(.TurnRead)? }
+    }
 }
 
 @timeout(secs: 120)

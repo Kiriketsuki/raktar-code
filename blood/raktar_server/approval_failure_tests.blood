@@ -17,13 +17,15 @@ priv layer HoldListener: std.sys.Poll needs { std.sys.Poll, std.sys.Clock, std.s
     ..
 }
 
+priv fn block_listener() needs { std.sys.Clock, std.sys.Fs } {
+    assert (try std.sys.write_text("hold-listener", "block")).is_ok()
+    let end = raktar_host.Deadline.after(START_NS)
+    while !(std.sys.Fs.exists("poll-waiting") ?? false) && !end.is_expired() { raktar_host.sleep_ns(POLL_NS) }
+    assert !end.is_expired()
+}
+
 priv fn hold_check_error(transfer: bool) needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
-    if !transfer {
-        assert (try std.sys.write_text("hold-listener", "block")).is_ok()
-        let end = raktar_host.Deadline.after(START_NS)
-        while !(std.sys.Fs.exists("poll-waiting") ?? false) && !end.is_expired() { raktar_host.sleep_ns(POLL_NS) }
-        assert !end.is_expired()
-    }
+    if !transfer { block_listener() }
     signal_stage(CHECK_CONFLICT)
 }
 

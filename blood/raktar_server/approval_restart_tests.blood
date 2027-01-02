@@ -109,7 +109,7 @@ priv fn check_recovered_work(before: ApprovalView, after: ApprovalView) {
 
 // An agent exit ends the unanswered requests in the turn commit. Recovery expires them in its own commit.
 priv fn check_approval_commands(after: ApprovalView, commands: Map<str, str>, ended: Option<str>, answer: Option<str>,
-    recovery: bool, second: Option<str>) {
+    recovery: bool, second: Option<str>, disconnected: bool) {
     assert ended.is_some()
     let cancellation: Option<str> = .None
     for request in after.requests {
@@ -121,7 +121,7 @@ priv fn check_approval_commands(after: ApprovalView, commands: Map<str, str>, en
                 let expected = if second.is_some() && request.request_id.ends_with(":request:2") { second } else { answer }
                 assert command == expected && command != ended
             },
-            .Expired => assert recovery && command == ended && command != answer,
+            .Expired => assert (recovery || disconnected) && command == ended && command != answer,
             .Cancelled => {
                 assert (command != ended) == recovery && command != answer
                 if cancellation.is_none() { cancellation = command.clone() }
@@ -132,7 +132,7 @@ priv fn check_approval_commands(after: ApprovalView, commands: Map<str, str>, en
 }
 
 priv fn check_approval_replay(port: u16, token: str, cursor: u64, after: ApprovalView, answer: Option<str> = .None,
-    terminal: raktar_messages.TurnStatus = .Cancelled, second: Option<str> = .None)
+    terminal: raktar_messages.TurnStatus = .Cancelled, second: Option<str> = .None, disconnected: bool = false)
     needs { ClientHost } fails { std.Malformed, std.json.Bad, raktar_messages.CodecError, http.WsConnError,
         raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let socket = open_socket(port, pass_for(port, token)?)?
@@ -178,7 +178,7 @@ priv fn check_approval_replay(port: u16, token: str, cursor: u64, after: Approva
         }
     }
     assert commands.len() == APPROVAL_COUNT && cards.len() == APPROVAL_COUNT
-    check_approval_commands(after, commands, ended, answer, terminal == .Cancelled, second)
+    check_approval_commands(after, commands, ended, answer, terminal == .Cancelled, second, disconnected)
 }
 
 priv fn restart_with_approvals(orderly: bool) needs { Integration }

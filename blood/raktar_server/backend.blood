@@ -154,7 +154,7 @@ priv fn result_service(mut service: Service, ticket: u64, answering: bool = fals
     needs { raktar_crypto.Crypto, raktar_engine.Storage, std.sys.Stdio } fails { raktar_engine.EngineError } {
     loop {
         if service.log.replies.remove(ticket) is .Some(result) { return result? }
-        let paused = !answering && pause_workers(mut service)
+        let paused = pause_workers(mut service, answering)
         let stepped = service.engine.step(mut service.inbox, mut service.log)
         if paused { resume_workers(mut service) }
         if !stepped { fail .WorkerUnavailable }
@@ -168,7 +168,7 @@ priv fn work_service(mut service: Service, move request: raktar_engine.Work) -> 
     let answering = request is .Command(_, cmd, _) && cmd.body is .AnswerRequest { .. }
     let ticket = submit_service(mut service, move request)?
     let result = result_service(mut service, ticket, answering)?
-    if result is .Command(outcome) && !outcome.repeated { track_replacements(mut service, outcome.events) }
+    if result is .Command(outcome) && !outcome.repeated { track_worker_events(mut service, outcome.events) }
     result
 }
 

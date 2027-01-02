@@ -113,6 +113,13 @@ priv fn note_loss(mut service: Service, current: Attempt) needs { Workers } fail
     }
 }
 
+priv fn publish_observations(mut service: Service, index: u64, thread: str, mut current: Attempt, active: bool)
+    needs { Workers } fails { raktar_wire.ErrorPayload } {
+    let messages = service.agents[index].worker.take_observations()
+    let terminal = active && messages.any({ event => event is .Turn(turn) && turn.status is .Failed | .Completed })
+    apply_observations(mut service, mut current, thread, messages, index, terminal)?
+}
+
 priv fn poll_agent(mut service: Service, index: u64) -> bool
     needs { Workers, std.sys.Env } fails { raktar_wire.ErrorPayload } {
     let thread = service.agents[index].worker.conversation.thread_id.clone()
@@ -123,9 +130,7 @@ priv fn poll_agent(mut service: Service, index: u64) -> bool
     let poll: Option<()> = try service.agents[index].poll_interruptible(0, mut service.keys, { => closed_switch(flag) }, active)
     let logs = std.mem.take(mut service.agents[index].worker.logs)
     for line in logs { std.sys.Stdio.eprintln(line) }
-    let messages = service.agents[index].worker.take_observations()
-    let terminal = active && messages.any({ event => event is .Turn(turn) && turn.status is .Failed | .Completed })
-    apply_observations(mut service, mut current, thread, messages, index, terminal)?
+    publish_observations(mut service, index, thread, mut current, active)?
     // The listener can already own this worker after any storage operation.
     if closed_switch(flag) { return true }
     let lost = poll.is_none() || service.agents[index].worker.phase == .Closed ||
@@ -193,17 +198,24 @@ priv fn update_workers(mut service: Service) needs { Workers, std.sys.Env } fail
     let provider = provider_for(mut service, LOCAL)?
     let flag = share_switch(service.wait.flag)
     defer release_switch(move flag)
-    let agents = std.mem.take(mut service.agents)
     let failed = false
     let records = service.engine.approval_records()
     defer records.release()
-    for agent in move agents {
-        if agent.worker.record.provider_id == LOCAL && !closed_switch(flag) && agent.settings_changed(provider) {
-            if !handoff_choices(records, mut agent.worker) { failed = true }
-            let result = try agent.settings_interruptible(provider, mut service.keys, { => closed_switch(flag) })
-            if result.is_err() { failed = true }
+    for index in 0..service.agents.len() {
+        if closed_switch(flag) { break }
+        if service.agents[index].worker.record.provider_id != LOCAL || !service.agents[index].settings_changed(provider) {
+            continue
         }
-        service.agents.push_linear(move agent)
+        if !handoff_choices(records, mut service.agents[index].worker) { failed = true }
+        let thread = service.agents[index].worker.conversation.thread_id.clone()
+        let active = service.agents[index].worker.busy()
+        let result = try service.agents[index].settings_interruptible(provider, mut service.keys, { => closed_switch(flag) })
+        if result.is_err() { failed = true }
+        // A settings close can fail the turn and then yield to Stop while its process group still exists.
+        if active && service.attempts.lookup_str(thread) is .Some(current) && current.started && !current.ended {
+            publish_observations(mut service, index, thread, mut current, true)?
+            service.attempts.insert(thread, move current)
+        }
     }
     if failed { fail internal() }
 }

@@ -12,9 +12,12 @@ priv struct Attempt {
 @derive(Copy)
 priv enum Replacement { Pending, Cancelling }
 
-// A steer supersedes the old attempt. Stop can also interrupt a start that the server already dispatched.
-priv fn track_replacements(mut service: Service, events: [raktar_messages.EventEnvelope]) {
+// Workers can receive a prompt result or a stop before their next action claim.
+priv fn track_worker_events(mut service: Service, events: [raktar_messages.EventEnvelope]) {
     for event in events {
+        if event.payload is .RequestResolved(row) && active_agent(service, row.thread_id) is .Some(i) {
+            service.agents[i].worker.confirm_answer(row)
+        }
         if event.payload is .EmergencyStopped(_) {
             let _ = service.replacements.remove(event.stream)
         }

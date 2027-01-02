@@ -136,10 +136,9 @@ priv fn cancel_peer(move child: raktar_host.Child)
 }
 
 // Closing stdin lets a cooperative peer finish. Bound the wait even if the peer ignores EOF.
-priv fn close_peer(move child: raktar_host.Child) -> Option<raktar_host.ExitStatus>
+priv fn close_peer(mut child: raktar_host.Child) -> Option<raktar_host.ExitStatus>
     needs { raktar_host.ProcessHost, std.sys.Clock } fails { std.sys.IoError }
 {
-    defer child.dispose()?
     if child.try_wait()? is .Some(status) { return .Some(status) }
     child.close_stdin()?
     try {

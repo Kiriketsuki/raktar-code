@@ -107,16 +107,23 @@ priv fn Agent.launch<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, stoppi
 }
 
 priv fn send_bytes(mut child: raktar_host.Child, bytes: [u8], start: u64) -> u64
-    needs { ProviderHost } fails { std.sys.IoError }
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { std.sys.IoError }
 {
     child.write(bytes[start..bytes.len()])?
 }
 
-priv fn agent_flush(mut agent: Agent, allow_call: bool = true) needs { ProviderHost } {
+priv fn agent_flush(mut agent: Agent, allow_call: bool = true) needs { raktar_host.ProcessHost, std.sys.Clock } {
     let _ = agent_write(mut agent, allow_call)
 }
 
-priv fn agent_write(mut agent: Agent, allow_call: bool) -> bool needs { ProviderHost } {
+// A later decision can still be waiting on storage. Leave the pipe open and do not start a new call.
+pub fn Agent.flush_confirmed(mut agent: Agent) needs { raktar_host.ProcessHost, std.sys.Clock } fails { ProviderError } {
+    if !agent.worker.connected { return }
+    queue_confirmed_answers(mut agent.worker, Time.now())?
+    if agent.worker.outbound.any({ frame => frame.answer }) { agent_flush(mut agent, false) }
+}
+
+priv fn agent_write(mut agent: Agent, allow_call: bool) -> bool needs { raktar_host.ProcessHost, std.sys.Clock } {
     if agent.write_failed || agent.children.is_empty() { return false }
     let wrote = false
     let flushed: u64 = 0
@@ -207,15 +214,17 @@ priv fn agent_read_batch<P: ?Discard + Ports>(mut agent: Agent, first_ns: u64, m
     needs { ProviderHost } fails { ProviderError, std.sys.IoError }
 {
     let read: u64 = 0
-    while read < READ_BATCH_LIMIT && agent.worker.connected {
+    while agent.worker.connected {
         let was_busy = agent.worker.busy()
         let pending_before = agent.worker.pending.len()
         let ns = if read == 0 { first_ns } else { 0u64 }
         if !agent_read(mut agent, ns, mut ports)? { break }
         read += 1
-        // Yield after a turn ends or a new approval request opens so callers observe the transition immediately.
-        if (was_busy && !agent.worker.busy()) || agent.worker.pending.len() > pending_before { break }
-        if worker_session_call_queued(agent.worker) { break }
+        if (was_busy && !agent.worker.busy()) || worker_session_call_queued(agent.worker) { break }
+        if read < READ_BATCH_LIMIT && agent.worker.pending.len() <= pending_before { continue }
+        // After exit the final prompt reply can follow a permission or span several batches.
+        // Drain the available output before a store wait can separate that result from the exit.
+        if !(agent.worker.phase is .Prompt | .Grace) || agent.children[0].try_wait()?.is_none() { break }
     }
 }
 

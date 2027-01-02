@@ -4,6 +4,7 @@ priv linear struct WaitingWorkers {
     agents: Vec<raktar_provider.Agent>,
     keys: Keys,
     records: raktar_engine.ApprovalRecords,
+    answering: bool,
 }
 
 // The listener can take the workers during an unrelated write, such as a socket disconnect.
@@ -22,7 +23,7 @@ priv fn share_wait(wait: WorkerWait) -> WorkerWait {
 
 priv fn close_waiting(move group: WaitingWorkers, limits: raktar_host.Shutdown, variables: std.sys.EnvMap)
     -> bool needs { Workers } {
-    let WaitingWorkers { agents, keys, records } = move group
+    let WaitingWorkers { agents, keys, records, .. } = move group
     let selected = handoff_group(move records, mut agents)
     let closed = provide { std.sys.Env.Fixed(variables.clone()) } { close_workers(move agents, move keys, limits) }
     selected && closed
@@ -41,14 +42,14 @@ priv fn release_wait(move wait: WorkerWait, variables: std.sys.EnvMap) needs { W
     }
 }
 
-priv fn pause_workers(mut service: Service) -> bool {
+priv fn pause_workers(mut service: Service, answering: bool = false) -> bool {
     // A busy worker can have no approval card and still need its full close window.
     if service.agents.is_empty() { return false }
     service.wait.held.with_mutex { slot =>
         if !slot.is_empty() { return false }
         let group = WaitingWorkers {
             agents: std.mem.take(mut service.agents), keys: std.mem.replace(mut service.keys, new_keys(service.id)),
-            records: service.engine.approval_records(),
+            records: service.engine.approval_records(), answering,
         }
         slot.push_linear(move group)
         true
@@ -58,22 +59,43 @@ priv fn pause_workers(mut service: Service) -> bool {
 priv fn resume_workers(mut service: Service) {
     let taken = service.wait.held.with_mutex { slot => try slot.pop_linear() }
     let .Ok(group) = move taken else { return }
-    let WaitingWorkers { agents, keys, records } = move group
+    let WaitingWorkers { agents, keys, records, .. } = move group
     records.release()
     close_keys(std.mem.replace(mut service.keys, move keys))
     let added = std.mem.replace(mut service.agents, move agents)
     for agent in move added { service.agents.push_linear(move agent) }
 }
 
+// Keep the group with the pending write. The listener can still send replies that the writer already confirmed.
+priv fn flush_earlier_answers(mut group: WaitingWorkers, force: raktar_host.Deadline) -> bool needs { Workers } {
+    let ok = true
+    for agent in mut group.agents {
+        if force.is_expired() { break }
+        if (try agent.flush_confirmed()).is_err() {
+            std.sys.Stdio.eprintln("The server could not queue a confirmed approval.")
+            ok = false
+        }
+    }
+    ok
+}
+
 priv fn stop_waiting(network: Network) -> bool needs { Workers } {
     let .Some(wait) = network.wait else { return true }
-    // A delayed answer needs its own reply before the backend can publish the group for shutdown.
+    let ok = true
     loop {
         let state = get_switch(network.link.flag)
-        let .Some(limits) = state.stop else { return true }
-        let taken = wait.held.with_mutex { slot => try slot.pop_linear() }
-        if move taken is .Ok(group) { return close_waiting(move group, limits, network.link.variables) }
-        if !state.finishing_writes || state.failed || limits.force.is_expired() { return true }
+        let .Some(limits) = state.stop else { return ok }
+        let taken: Option<WaitingWorkers> = wait.held.with_mutex { slot =>
+            if slot.is_empty() { return .None }
+            if slot[0].answering {
+                if !flush_earlier_answers(mut slot[0], limits.force) { ok = false }
+                return .None
+            }
+            let .Ok(group) = try slot.pop_linear() else { return .None }
+            .Some(move group)
+        }
+        if move taken is .Some(group) { return close_waiting(move group, limits, network.link.variables) && ok }
+        if !state.finishing_writes || state.failed || limits.force.is_expired() { return ok }
         raktar_host.sleep_ns(POLL_NS)
     }
 }

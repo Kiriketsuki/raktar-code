@@ -11,9 +11,6 @@ priv struct PanelInput {
 
 priv fn dock_id(root: ui.Id) -> ui.Id { root.child("dock").child("panel") }
 priv fn body_id(root: ui.Id) -> ui.Id { dock_id(root).child("body") }
-priv fn toggle_id(root: ui.Id) -> ui.Id {
-    root.child("frame").child("conversation").child("header").child("toggle")
-}
 
 priv fn belongs<Msg>(scene: ui.Scene<Msg>, root: ui.Id, target: ui.Id) -> bool {
     if target.is_none() { return false }
@@ -36,7 +33,7 @@ priv fn remember<Msg>(mut input: PanelInput, scene: ui.Scene<Msg>, root: ui.Id, 
         let moved = if thumb { !same_track } else { rect != input.rect }
         if moved || scene.control(pressed) is .None { input.cancel = true }
     }
-    let own = pressed == toggle_id(root) || belongs(scene, dock_id(root), pressed)
+    let own = pressed == raktar_ui_base.work_panel_toggle_id(root) || belongs(scene, dock_id(root), pressed)
     input.pressed = if own { pressed } else { ui.Id.none() }
     input.rect = rect
 }

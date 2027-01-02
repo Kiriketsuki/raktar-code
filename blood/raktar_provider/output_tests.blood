@@ -1,5 +1,35 @@
 namespace raktar_provider
 
+priv fn check_approval_detail(mut worker: Worker, tool: str, expected: Card)
+    needs { ProviderHost, std.r#test.Asserts }
+    fails { ProviderError, raktar_provider_acp.ProtocolError, NotFound, raktar_messages.CodecError }
+{
+    let request = permission(tool)?
+    worker_permission(mut worker, request, at(30), TestPorts {})?
+    let item = take_activity(mut worker, .Request)?
+    assert worker.pending.len() == 1
+    let pending = worker.pending[0]
+    assert pending.record.status == .Pending && pending.record.answer_state == .Live
+    assert pending.record.kind == expected.kind && pending.record.turn_step_id == item.item_id
+    assert item.status == .Waiting && item.body.request_id == .Some(pending.record.request_id.clone())
+    let card = pending.card
+    assert card.kind == expected.kind && item.body.request_kind == .Some(expected.kind)
+    assert card.files == expected.files && item.body.changed_files == expected.files
+    assert card.unknown == expected.unknown && item.body.paths_unknown == expected.unknown
+    let text = item.body.text ?? ""
+    let prompt = if expected.command.is_empty() { expected.title.clone() } else { expected.command.clone() }
+    std.r#test.assert_msg(card.command == expected.command && card.title == expected.title && text == prompt,
+        "Expected '$prompt'. The card has command '${card.command}' and title '${card.title}'. The waiting text is '$text'.")
+    let wire = raktar_messages.encode_record(.ActivityItem(item.clone()))?
+    let separate = expected.kind == .FileChange && !expected.command.is_empty()
+    std.r#test.assert_msg(wire.contains(r#""separate_command":true"#) == separate,
+        "Expected the separate command flag to match the file change command '$text'.")
+    let answer = raktar_messages.AnswerRequest { request_id: pending.record.request_id.clone(), decision: .Approve }
+    worker.answer(answer, at(40))?
+    let ended = take_activity(mut worker, .Request)?
+    assert ended.status == .Completed && ended.body == item.body
+}
+
 test "tool items bound both fields but the approval request keeps the complete command" {
     for size in [262144u64, 262145u64, 300000u64] {
         let line = std.text.repeat("a", size)
@@ -18,6 +48,23 @@ test "tool items bound both fields but the approval request keeps the complete c
         facts.input = "{\"value\":\"$line\"}"
         let record = tool_facts_item_body(facts, "", [])
         assert record.input is .Str(text) && text.len() == 262144 && text.ends_with(LATER)
+    }
+    provide { ProviderHost } {
+        let reader = active_prompt()?
+        let fetch = r#"{"toolCallId":"f","kind":"fetch","title":"Read","rawInput":{"command":"ignore"}}"#
+        check_approval_detail(mut reader, fetch, Card { kind: .FileRead, title: "Read" })?
+
+        let editor = active_prompt()?
+        let edit = r#"{"toolCallId":"e","kind":"edit","title":"Write","rawInput":{"path":"a.txt","command":"create"}}"#
+        check_approval_detail(mut editor, edit, Card { kind: .FileChange, files: ["a.txt"], command: "create" })?
+
+        let matching = active_prompt()?
+        let same = r#"{"toolCallId":"x","kind":"edit","rawInput":{"path":"make","command":"make\necho done"}}"#
+        check_approval_detail(mut matching, same, Card { kind: .FileChange, files: ["make"], command: "make\necho done" })?
+
+        let remover = active_prompt()?
+        let remove = r#"{"toolCallId":"d","kind":"delete","rawInput":{"path":"a.txt","command":["rm"," ",7,"a.txt"],"executable":"other"}}"#
+        check_approval_detail(mut remover, remove, Card { kind: .FileChange, files: ["a.txt"], command: "rm a.txt" })?
     }
 }
 
@@ -100,7 +147,17 @@ test "a display cut keeps whole scalars and counts the final marker" {
     assert display_text(repeated("x", 300000)).len() == 262144
 }
 
-test "command cards preserve input whitespace and items trim each argument" {
+priv fn move_from_update() -> Worker needs { ProviderHost, std.r#test.Asserts } fails { ProviderError } {
+    let worker = active_prompt()?
+    worker.permission = .AcceptEdits
+    let start = r#"{"sessionUpdate":"tool_call","toolCallId":"m","kind":"move","title":"Move","locations":[{"path":"a"}]}"#
+    let change = r#"{"sessionUpdate":"tool_call_update","toolCallId":"m","rawInput":{"path":"b","filePath":7,"executable":" mv ","args":" a b "}}"#
+    session_update(mut worker, start, 10)?
+    session_update(mut worker, change, 20)?
+    worker
+}
+
+test "approval cards preserve input whitespace and items trim each argument" {
     let raw = r#"{"command":[" run ","","  one ",7,"two  "],"executable":"ignore"}"#
     assert command_text(raw, "execute", "other", false) == " run    one  two  "
     assert command_text(raw, "execute", "other", true) == "run one two"
@@ -111,4 +168,16 @@ test "command cards preserve input whitespace and items trim each argument" {
     assert command_text("{}", "other", "Use `abc` now", false) == ""
     let long = repeated("q", 300000)
     assert command_text("{\"command\":\"$long\"}", "execute", "", false) == long
+    provide { ProviderHost } {
+        let replaced = move_from_update()?
+        let replace = r#"{"toolCallId":"m","rawInput":{"args":"alone"}}"#
+        let fallback = Card { kind: .FileChange, files: ["a", "b"], title: "Move", unknown: true }
+        check_approval_detail(mut replaced, replace, fallback)?
+
+        for tool in [r#"{"toolCallId":"m"}"#, r#"{"toolCallId":"m","rawInput":{}}"#] {
+            let worker = move_from_update()?
+            let card = Card { kind: .FileChange, files: ["a", "b"], command: "mv  a b ", unknown: true }
+            check_approval_detail(mut worker, tool, card)?
+        }
+    }
 }

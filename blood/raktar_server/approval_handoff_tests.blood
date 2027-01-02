@@ -18,6 +18,8 @@ priv fn submit_choice(move chooser: Chooser) -> Option<Choice> needs { ClientHos
     let opened: Option<(str, ApprovalSnapshot)> = try open_pair(input)
     let .Some(pair) = opened else { return .None }
     let (token, before) = pair
+    let check: Option<()> = try start_slow_check(input, token)
+    if check.is_none() { return .None }
     let first = before.projection.requests.find_index({ r => r.request_id.ends_with(":request:1") })
     let .Some(index) = first else { return .None }
     let id = before.projection.requests[index].request_id.clone()
@@ -37,7 +39,6 @@ priv struct Handoff {
 
 priv layer StopAfterChoice(move launch: str, move handoff: std.sync.Shared<std.sync.Mutex<Handoff>>):
     raktar_runtime.Control needs { raktar_runtime.Control, std.sys.Clock } {
-    defer handoff.release_mutex()
     let started: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     let limit: raktar_host.Deadline = raktar_host.Deadline.after(START_NS)
 
@@ -54,11 +55,12 @@ priv layer StopAfterChoice(move launch: str, move handoff: std.sync.Shared<std.s
     ..
 }
 
+priv fn release_chooser(move ready: std.sync.Sink<()>) { ready.release() }
+
 // Hold the durable reply until admission closes. This removes any scheduling race with the next action claim.
 priv layer HeldChoice(move path: str, move ready: std.sync.Sink<()>, move handoff: std.sync.Shared<std.sync.Mutex<Handoff>>):
     raktar_runtime.Server needs { raktar_runtime.Server, std.sys.Clock, std.sys.Fs } {
-    defer ready.release()
-    defer handoff.release_mutex()
+    defer release_chooser(move ready)
 
     fn phase(value: raktar_runtime.Phase) {
         raktar_runtime.Server.phase(value)
@@ -147,6 +149,7 @@ test "05 B38 B41 and B103 a delayed stop preserves the saved choice and sends bo
             stop_child(mut child, c.home)?
             let .Some(early) = evidence else { fail invalid() }
             std.sys.Stdio.eprintln("Before store release the peer saw ${early.selected} selected and ${early.cancelled} cancelled.")
+            assert early.checking && !early.late_check
             assert early.selected == 1 && early.cancelled == 1 && early.replies == APPROVAL_COUNT
             assert peer_results(c.log)?.replies == APPROVAL_COUNT
         }

@@ -2,6 +2,7 @@ namespace raktar_server
 
 // A worker that starts closing this late has already spent its entire reply budget.
 priv const STORE_DELAY_NS: u64 = 3_600_000_000
+priv const CHECK_CLIENT_MS: u64 = 250
 priv const WAL_WRITE_SLOT: u64 = 120
 priv const CHOICE_ID: str = "approved"
 
@@ -55,6 +56,8 @@ priv struct PeerResults {
     cancelled: u64 = 0,
     replies: u64 = 0,
     closed: bool = false,
+    checking: bool = false,
+    late_check: bool = false,
 }
 
 priv fn peer_results(path: str) -> PeerResults needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
@@ -65,6 +68,8 @@ priv fn peer_results(path: str) -> PeerResults needs { std.sys.Fs } fails { std.
     for line in raw.lines() {
         if line.contains("session/prompt") { prompted = true }
         if !prompted { continue }
+        if line.starts_with(r#"{"cwd":"#) { result.checking = true }
+        if result.checking && line.contains(r#""method":"initialize""#) { result.late_check = true }
         if line.contains("session/close") { result.closed = true }
         if line.contains(r#""id":"permission-"#) { result.replies += 1 }
         if line.contains(r#""id":"permission-1""#) && line.contains(r#""outcome":"selected""#) &&
@@ -72,6 +77,29 @@ priv fn peer_results(path: str) -> PeerResults needs { std.sys.Fs } fails { std.
         if line.contains(r#""id":"permission-2""#) && line.contains(r#""outcome":"cancelled""#) { result.cancelled += 1 }
     }
     result
+}
+
+// The running agent already has its script. Only the new check loads the delayed startup.
+priv fn start_slow_check(c: ApprovalCase, token: str) needs { ClientHost, std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, raktar_wire.ErrorPayload } {
+    let script = r#"{"logStartup":true,"startup":[{"delayMs":2000}],"calls":{"initialize":{"silent":true}}}"#
+    std.sys.write_text(std.path.join(c.home, "pair.json"), script)?
+    let data = body("check-request", r#"{"provider_id":"local"}"#, "slow-check")?
+    let call = raktar_transport.ClientRequest {
+        url: "http://127.0.0.1:${c.port}/v1/commands", method: .Post, body: data, timeout_ms: CHECK_CLIENT_MS,
+        headers: [("Authorization", "Bearer $token")],
+    }
+    assert (try raktar_transport.request(call)) is .Err(.Timeout)
+    let limit = raktar_host.Deadline.after(START_NS)
+    while !limit.is_expired() {
+        let peer = peer_results(c.log)?
+        if peer.checking {
+            assert !peer.late_check
+            return
+        }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    fail invalid()
 }
 
 // Only Linux uses a shared WAL index. Hold its actual writer byte in a separate process from the server.

@@ -63,7 +63,7 @@ priv fn check_sidebar_bytes(path: str, expected: [u8]) needs { std.sys.Fs } fail
 
 // Several earlier file operations also return WriteFailed. Record where the save stopped.
 priv layer FailSidebarSave(
-    fault: SidebarFault, path: str, pending: str,
+    fault: SidebarFault, original: str, pending: str,
     move reached: std.sync.Shared<std.sync.Atomic<bool>>,
 ): std.sys.Fs needs { std.sys.Fs } {
     fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
@@ -78,9 +78,11 @@ priv layer FailSidebarSave(
     }
 
     fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
-        assert fault is .Replace && to.eq_bytes(path)
+        assert fault is .Replace
         let .Ok(staged) = try from.to_str() else { fail std.sys.io(.Denied, "staged path") }
+        let .Ok(destination) = try to.to_str() else { fail std.sys.io(.Denied, "destination path") }
         check_sidebar_bytes(staged, pending)?
+        check_sidebar_bytes(destination, original)?
         reached.with({ flag => flag.store(true, .SeqCst) })
         fail std.sys.io(.Denied, "rename")
     }
@@ -103,10 +105,12 @@ priv fn check_sidebar_recovery(fault: SidebarFault)
     let changed = saved.with_open(SIDEBAR_MIN_WIDTH, true)
         .with_expansion(project("a"), true).with_visit(thread("a"), 9)
     changed.project_order = [project("b"), project("a")]
+    let original = std.json.encode(saved)
     let pending = std.json.encode(changed)
+    assert original != pending
     let reached = std.sync.Shared.new_atomic(false)
     defer reached.release_atomic()
-    provide { FailSidebarSave(fault, path, pending, reached.share()) } {
+    provide { FailSidebarSave(fault, original, pending, reached.share()) } {
         assert (try store.save_sidebar(changed)) is .Err(.WriteFailed)
     }
     assert reached.with({ flag => flag.load(.SeqCst) })

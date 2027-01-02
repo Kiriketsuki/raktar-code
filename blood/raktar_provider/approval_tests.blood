@@ -221,6 +221,44 @@ priv fn check_full_file_list(first: str, move expected: Vec<str>) needs { Provid
     check_approval_paths(worker, expected, true)
 }
 
+priv fn check_long_history() needs { ProviderHost, std.r#test.Asserts }
+    fails { raktar_provider_acp.ProtocolError, ProviderError, raktar_messages.CodecError }
+{
+    let worker = approval_worker(.AcceptEdits)
+    worker.lease = .Some(Lease { id: "id", secret: "sample" })
+    let first = r#"{"sessionUpdate":"tool_call","toolCallId":"h","kind":"edit","locations":[{"path":"first"}]}"#
+    session_update(mut worker, first, 0)?
+    let chunk = std.text.repeat("x", 1_048_576)
+    let total = "first".len()
+    for i in 0..9 {
+        let name = "~/part-$i-𐐀-${chunk}sample-$i"
+        let update = "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"h\",\"locations\":[{\"path\":\"$name\"}]}"
+        session_update(mut worker, update, i + 1)?
+        total += raktar_messages.utf16_length("\n~/part-$i-𐐀-${chunk}[hidden]-$i")
+    }
+    assert worker.pending.is_empty() && worker.calls.len() == 1
+    let stored = std.text.join(worker.calls[0].facts.paths.named, "\n").len()
+    let indexed = worker.calls[0].facts.paths.seen.len()
+    let request = permission(r#"{"toolCallId":"h","rawInput":{"newPath":"last"}}"#)?
+    worker_permission(mut worker, request, at(10), TestPorts {})?
+    assert worker.items[0].body.changed_files == ["first"]
+    assert worker.pending.len() == 1
+    let pending = worker.pending[0]
+    let item = worker.items[pending.item]
+    let wire = raktar_messages.encode_record(.ActivityItem(item.clone()))?
+    std.r#test.assert_msg(stored <= 262_144 && indexed <= 1 && wire.len() < 1_048_576,
+        "Before approval the call kept $stored bytes and indexed $indexed names. The waiting row took ${wire.len()} bytes.")
+    assert raktar_messages.decode_record(wire)? == .ActivityItem(item.clone())
+    check_approval_paths(worker, item.body.changed_files, true)
+    let kept = std.text.join(item.body.changed_files, "\n")
+    let start = std.text.repeat("x", 96_000)
+    let end = std.text.repeat("x", 4_000)
+    assert kept.starts_with("first\n~/part-0-𐐀-$start") && kept.ends_with("${end}[hidden]-8\nlast")
+    let removed = total + "\nlast".len() - raktar_messages.utf16_length(kept)
+    assert item.body.input.get_view("omitted_path_units") is .Some(value) && value.as_u64() == .Some(removed)
+}
+
+@timeout(secs: 60)
 test "file lists keep changed paths in first seen order and stop at 256" {
     let paths = Paths {}
     for name in ["a", "b", "a", "~/secret", "https://domain/path", "", "c"] {
@@ -236,6 +274,7 @@ test "file lists keep changed paths in first seen order and stop at 256" {
     provide { ProviderHost } {
         let blank = r#"{"sessionUpdate":"tool_call","toolCallId":"e","kind":"edit","locations":[{"path":""}]}"#
         check_full_file_list(blank, [])?
+        check_long_history()?
     }
 }
 

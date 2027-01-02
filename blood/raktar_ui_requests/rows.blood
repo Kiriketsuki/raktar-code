@@ -82,16 +82,11 @@ priv fn resolved_indexed(accepted: Map<str, RowState>, input: raktar_view.Approv
     }
 }
 
-// The wire can carry the complete prompt or separate paths and command text.
-priv fn prompt(text: str, title: str, kind: str, paths: Vec<str>) -> str {
-    if kind == CHANGE && !paths.is_empty() {
-        let names = std.text.join(paths, "\n")
-        if text.is_empty() || text == names { return names }
-        if text.starts_with("$names\n") { return text.clone() }
-        return "$names\n$text"
-    }
-    if !text.is_empty() { return text.clone() }
-    if kind == COMMAND && !title.is_empty() && title != "Approval" { return title.clone() }
+priv fn prompt(src: RequestSource, i: u64, kind: str) -> str {
+    let body = src.timeline.items[i].body
+    if kind == CHANGE && !body.changed_files.is_empty() { return raktar_view.file_change_prompt(body) }
+    if body.text is .Some(text) && !text.is_empty() { return text.clone() }
+    if kind == COMMAND && !body.label.is_empty() && body.label != "Approval" { return body.label.clone() }
     NO_TEXT
 }
 
@@ -151,7 +146,7 @@ priv fn activity_row(mut state: Requests, src: RequestSource, i: u64, id: str, s
         .Some(.FileRead) => READ,
         _ => COMMAND,
     }
-    let text = prompt(body.text.clone().unwrap_or(""), body.label, kind, body.changed_files)
+    let text = prompt(src, i, kind)
     let reason_raw = body.reason.clone().unwrap_or("")
     let formats = 0u64
     let (detail, detail_layout) = cached_detail(mut formats, text, state.rows, prev_at, item.item_id)

@@ -35,6 +35,7 @@ priv fn Worker.card_item(mut worker: Worker, request: raktar_provider_acp.Permis
     let body = raktar_messages.ActivityBody {
         label: "Approval", maker: .Agent, text: .Some(card.prompt()), request_id: .Some(id.clone()),
         request_kind: .Some(card.kind), changed_files: card.files.clone(), paths_unknown: card.unknown,
+        separate_command: if card.kind == .FileChange && !card.command.is_empty() { .Some(true) } else { .None },
     }
     let item = worker_item(mut worker, .None, .Request, .Waiting, move body, now)
     let record = raktar_messages.RequestRecord {

@@ -249,7 +249,8 @@ priv fn run_held(c: ApprovalCase, blocked: Option<LockedWrite>, delay_answer: bo
             let held = handoff.with_mutex({ state => state.held_ns })
             assert held >= STORE_DELAY_NS
             let name = if delay_answer { "late-answer" } else { "delayed" }
-            let .Ok(peer) = try peer_results(c.log) else { fail invalid() }
+            let result: Option<PeerResults> = try peer_results(c.log)
+            let .Some(peer) = result else { fail invalid() }
             let counts = "selected=${peer.selected} cancelled=${peer.cancelled}"
             stop_report(name, "elapsed_ns=$elapsed held_ns=$held $counts agent=gone")?
         }
@@ -257,41 +258,44 @@ priv fn run_held(c: ApprovalCase, blocked: Option<LockedWrite>, delay_answer: bo
     }
 }
 
-priv fn delayed_choice(delay_answer: bool) fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_host.HostError,
+priv fn delayed_choice(delay_answer: bool) needs { ServerHost, AddressLookup, ClientHost, raktar_runtime.Control }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_host.HostError,
     raktar_crypto.StartupError, raktar_runtime.Failure, raktar_transport.ListenError, raktar_messages.CodecError,
     http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
-    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
-        let dir = std.test.TempDir.new()?
-        defer dir.close()?
-        let c = approval_case(dir.path())?
-        isolate_peer(mut c)?
-        let (choice, evidence) = run_held(c, .None, delay_answer)?
-        let next = test_port()?
-        let child = launch_server(c.home, next, false)?
-        defer child.dispose()?
-        let after = approval_snapshot(next, choice.token)?
-        check_choice(choice, after.projection)
-        check_approval_replay(next, choice.token, choice.before.cursor, after.projection)?
-        stop_child(mut child, c.home)?
-        let .Some(early) = evidence else { fail invalid() }
-        std.sys.Stdio.eprintln("Before store release the peer saw ${early.selected} selected and ${early.cancelled} cancelled.")
-        assert early.checking && !early.late_check
-        if delay_answer {
-            assert !early.closed && early.replies == 0
-        } else {
-            assert early.selected == 1 && early.cancelled == 1 && early.replies == APPROVAL_COUNT
-        }
-        let peer = peer_results(c.log)?
-        assert peer.selected == 1 && peer.cancelled == 1 && peer.replies == APPROVAL_COUNT
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let c = approval_case(dir.path())?
+    isolate_peer(mut c)?
+    let (choice, evidence) = run_held(c, .None, delay_answer)?
+    let next = test_port()?
+    let child = launch_server(c.home, next, false)?
+    defer child.dispose()?
+    let after = approval_snapshot(next, choice.token)?
+    check_choice(choice, after.projection)
+    check_approval_replay(next, choice.token, choice.before.cursor, after.projection)?
+    stop_child(mut child, c.home)?
+    let .Some(early) = evidence else { fail invalid() }
+    std.sys.Stdio.eprintln("Before store release the peer saw ${early.selected} selected and ${early.cancelled} cancelled.")
+    assert early.checking && !early.late_check
+    if delay_answer {
+        assert !early.closed && early.replies == 0
+    } else {
+        assert early.selected == 1 && early.cancelled == 1 && early.replies == APPROVAL_COUNT
     }
+    let peer = peer_results(c.log)?
+    assert peer.selected == 1 && peer.cancelled == 1 && peer.replies == APPROVAL_COUNT
 }
 
 @timeout(secs: 120)
 test "05 B38 B41 and B103 a delayed stop preserves the saved choice and sends both distinct replies" {
-    delayed_choice(false)?
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        delayed_choice(false)?
+    }
 }
 
 @timeout(secs: 120)
 test "05 B38 B103 a late answer confirmation leaves time for both replies on the live pipe" {
-    delayed_choice(true)?
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        delayed_choice(true)?
+    }
 }

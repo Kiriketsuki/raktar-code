@@ -12,10 +12,11 @@ priv fn stop_report(name: str, data: str) needs { std.sys.Fs, std.sys.Env } fail
 }
 
 // A peer with a prompt in progress rejects session/close. A completed turn can leave that call unanswered.
-priv fn start_quiet(c: ApprovalCase, token: str, script: str)
+priv fn start_quiet(c: ApprovalCase, token: str, script: str,
+    close: str = r#"{"calls":{"session/close":{"silent":true}}}"#)
     needs { ClientHost, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_messages.CodecError,
         http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
-    std.sys.write_text(script, r#"{"calls":{"session/close":{"silent":true}}}"#)?
+    std.sys.write_text(script, close)?
     let quiet = """
         {"thread_id":"quiet","project_id":"p","title":"Quiet","provider_id":"local",
          "model":"small","permission_mode":"ask_first","work_style":"normal_work"}

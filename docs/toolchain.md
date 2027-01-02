@@ -692,7 +692,7 @@ For exact counts, the shard also rejects extra tests.
 | `workspace-heavy` | At least 378 tests across the five packages in `WINDOWS_HEAVY_PACKAGES` |
 | `workspace-rest` | At least 2160 tests across at least 23 other Windows packages |
 | `provider` | Exact counts for crypto, transport, interfaces, onboarding and provider tests. Windows also requires at least nine `windows_host` tests. |
-| `server` | At least 71 tests for `raktar_server` on Linux and 65 on Windows after the server dependency check |
+| `server` | At least 73 tests for `raktar_server` on Linux and 65 on Windows after the server dependency check |
 | `ui` | At least the platform minimum for each package in `UI_PACKAGES` |
 
 The `provider` shard requires 67 crypto, 66 transport, 16 interface and 129 onboarding tests on each platform.

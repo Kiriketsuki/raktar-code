@@ -47,15 +47,16 @@ priv fn remove_then_quit(store: raktar_device.DeviceStore, log: raktar_shell.Log
     assert submit_work(mut bridge, mut app)
     assert bridge.waiting.is_some() && app.outgoing.any({ job => job.intent is .Environment {
         environment_id: "away", action: .Remove } })
-    let ticket = for job in app.outgoing {
+    let ticket: Option<u64> = for job in app.outgoing {
         if job.intent is .Environment { environment_id: "away", action: .Remove } &&
-            job.owner is .Access(id) { break id }
-    } else { fail .Launch }
+            job.owner is .Access(id) { break .Some(id) }
+    } else { .None }
+    assert ticket.is_some()
     let saved = flush_device(move bridge, mut app)
     assert app.outgoing.is_empty() && app.edits.is_empty()
     if !saved {
         assert !app.flushed
-        assert app.access_tasks.any({ task => task is .Reply { ticket: id, reply: .Failed(.Save) } && id == ticket })
+        assert app.access_tasks.any({ task => task is .Reply { ticket: id, reply: .Failed(.Save) } && ticket == .Some(id) })
     }
     saved
 }

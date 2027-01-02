@@ -9,6 +9,7 @@ pub enum Action {
     Select,
     Jump,
     Diff(u64),
+    ScrollPrompt(raktar_ui_base.ScrollRequest),
     Link(u64),
     Wrap(u64),
     Code(u64),
@@ -129,6 +130,9 @@ priv fn activate(mut state: Timeline, src: TimelineSource, row: Row, action: Act
         },
         .Select => select_text(mut state, row),
         .Jump => return row.jump.clone(),
+        .ScrollPrompt(request) => {
+            if row.prompt.is_some() { state.view.prompt_step = .Some(request) }
+        },
         .Diff(i) => {
             if i < row.files.len() { return .Some(row.files[i].intent.clone()) }
         },

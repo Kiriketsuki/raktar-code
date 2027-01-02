@@ -50,6 +50,14 @@ priv fn tool_row(mut row: Row, tool: raktar_view.ToolRow, state: Timeline, src: 
     if !row.open { return }
     let .Some(i) = index else { return }
     let item = src.timeline.items[i]
+    if tool.kind is .Request && item.body.request_kind is .Some(.FileChange) {
+        // The input carries the earlier cut. Only the prompt belongs in the request row.
+        let text = raktar_view.file_change_prompt(item.body)
+        if text.is_empty() && item.body.changed_files.is_empty() { text = raktar_ui_base.NO_APPROVAL_TEXT }
+        row.prompt = .Some(raktar_view.safe_text(text, raktar_view.omitted_path_units(item.body)))
+        row.paths_unknown = item.body.paths_unknown
+        return
+    }
     let text = item.body.text.clone() ?? ""
     if tool.kind is .Reasoning {
         cached_document(mut row, state, src, prior, text, false, mut ctx)

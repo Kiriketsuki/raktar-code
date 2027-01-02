@@ -1,0 +1,147 @@
+namespace raktar_ui_base
+
+pub const APPROVAL_LINE_HEIGHT: f32 = 20.0
+pub const APPROVAL_SCROLL_HINT: str = "Scroll to see all the text."
+pub const NO_APPROVAL_TEXT: str = "The agent gave no text for this call."
+pub const UNKNOWN_APPROVAL_PATHS: str = "The server could not read one or more paths of this change."
+priv const TAB: str = "    "
+
+@derive(Copy)
+priv struct Run {
+    priv start: u64,
+    priv end: u64,
+    priv marked: bool,
+}
+
+pub struct ApprovalText {
+    priv text: str = "",
+    priv runs: Vec<Run> = [],
+    priv lines: Vec<ui.tokens.TextLine> = [],
+}
+
+pub fn ApprovalText.new(safe: raktar_view.SafeText = raktar_view.SafeText {}, columns: u64 = 0) -> ApprovalText {
+    let pieces: Vec<str> = []
+    let runs: Vec<Run> = []
+    let start = 0u64
+    for span in safe.spans {
+        let part = match span {
+            .Literal(text) => text.replace("\t", TAB),
+            .Escape(name) => name.clone(),
+            .Omitted(1) => "\n[1 UTF-16 code unit hidden]\n",
+            .Omitted(count) => "\n[$count UTF-16 code units hidden]\n",
+        }
+        let end = start + part.len()
+        runs.push(Run { start, end, marked: !(span is .Literal(_)) })
+        pieces.push(move part)
+        start = end
+    }
+    let data = ApprovalText { text: std.text.join(pieces, ""), runs: move runs }
+    if columns > 0 { data.wrap(columns) }
+    move data
+}
+
+pub fn approval_columns(width: f32, advance: f32) -> u64 {
+    let step = std.f32.max(1.0, ui.nonneg_f32(advance))
+    let room = std.f32.max(step, width - SCROLLBAR_WIDTH - SPACE_MEDIUM)
+    wrap_columns(AreaSpec { width: room, advance: step, line_height: APPROVAL_LINE_HEIGHT })
+}
+
+pub fn ApprovalText.wrap(mut data: ApprovalText, columns: u64) {
+    data.lines = wrap_lines(data.text, std.num.max(1u64, columns))
+}
+
+pub fn ApprovalText.height(data: ApprovalText) -> f32 {
+    data.lines.len().to_f32() * APPROVAL_LINE_HEIGHT
+}
+
+@derive(Copy)
+priv struct Line {
+    priv start: u64,
+    priv end: u64,
+    priv index: u64,
+}
+
+priv fn first_run(runs: Vec<Run>, at: u64) -> u64 {
+    let low = 0u64
+    let high = runs.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        if runs[mid].end <= at { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+priv fn paint_line<Msg>(mut v: ui.View<Msg>, data: ApprovalText, line: Line, p: Palette) {
+    let face = font(.Code)
+    let normal = v.style(ui.Style { font: face, color: .Some(color(p.text)) })
+    let marker = v.style(ui.Style {
+        font: face, color: .Some(color(p.warning)), bg: .Some(color(p.selected)),
+    })
+    let begin = first_run(data.runs, line.start)
+    v.row("line-${line.index}", ui.Box { h: .Fixed(APPROVAL_LINE_HEIGHT) }) { mut v =>
+        for i in begin..data.runs.len() {
+            let run = data.runs[i]
+            if run.start >= line.end { break }
+            let start = std.num.max(run.start, line.start)
+            let end = std.num.min(run.end, line.end)
+            let style = if run.marked { marker } else { normal }
+            v.text_box("span-$i", data.text[start..end], .Hug, .Fixed(APPROVAL_LINE_HEIGHT), style)
+        }
+    }
+}
+
+priv fn paint_scrolled<Msg: std.Storable>(mut v: ui.View<Msg>, data: ApprovalText,
+    lines: Vec<ui.tokens.TextLine>, height: f32, cap: f32, metrics: ScrollMetrics,
+    p: Palette, send: |ScrollRequest| -> Msg) {
+    scrollable(mut v, "scroll", "Scroll request text", metrics, p, send, |mut v| {
+        let offset = std.f32.min(metrics.offset, height - cap)
+        let first = (offset / APPROVAL_LINE_HEIGHT).to_u64()
+        let end = std.num.min(lines.len(), first + (cap / APPROVAL_LINE_HEIGHT).to_u64() + 1)
+        if first > 0 { v.spacer("before", .Fill, .Fixed(first.to_f32() * APPROVAL_LINE_HEIGHT)) }
+        for i in first..end {
+            let line = Line { start: lines[i].start, end: lines[i].end, index: i }
+            paint_line(mut v, data, line, p)
+        }
+        if end < lines.len() {
+            let rest = (lines.len() - end).to_f32() * APPROVAL_LINE_HEIGHT
+            v.spacer("after", .Fill, .Fixed(rest))
+        }
+    })
+}
+
+// Spend scene nodes only on the lines that intersect the viewport.
+priv fn paint_box<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, data: ApprovalText,
+    lines: Vec<ui.tokens.TextLine>, metrics: ScrollMetrics, p: Palette, send: |ScrollRequest| -> Msg,
+    probe: Option<f32>) {
+    let height = lines.len().to_f32() * APPROVAL_LINE_HEIGHT
+    let cap = raktar_view.APPROVAL_DETAIL_HEIGHT.to_f32()
+    let style = v.style(ui.Style {
+        bg: .Some(color(p.canvas)), radius: RADIUS_SMALL, clip_children: true,
+    })
+    v.col(key, ui.Box { style, h: .Fixed(std.f32.min(height, cap)) }) { mut v =>
+        if height > cap {
+            paint_scrolled(mut v, data, lines, height, cap, metrics, p, send)
+        } else {
+            for i in 0..lines.len() {
+                let line = Line { start: lines[i].start, end: lines[i].end, index: i }
+                paint_line(mut v, data, line, p)
+            }
+        }
+        if probe is .Some(step) { v.spacer("metrics", .Fixed(step), .Fixed(0.0)) }
+    }
+    if height > cap {
+        let hint = v.style(ui.Style { font: font(.Caption), color: .Some(color(p.muted)) })
+        v.text_box("$key-hint", APPROVAL_SCROLL_HINT, .Fill, .Hug, hint)
+    }
+}
+
+// A card can resize before its next layout pass. Borrow the text without copying the old lines.
+pub fn approval_text_box<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, data: ApprovalText,
+    metrics: ScrollMetrics, p: Palette, send: |ScrollRequest| -> Msg, probe: Option<(u64, f32)> = .None) {
+    if probe is .Some((columns, advance)) {
+        let lines = wrap_lines(data.text, std.num.max(1u64, columns))
+        paint_box(mut v, key, data, lines, metrics, p, send, .Some(advance))
+    } else {
+        paint_box(mut v, key, data, data.lines, metrics, p, send, .None)
+    }
+}

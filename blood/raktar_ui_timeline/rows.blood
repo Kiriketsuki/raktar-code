@@ -206,7 +206,7 @@ priv fn prune_row_state(mut state: Timeline, rows: Vec<Row>, live: Map<str, u64>
     if !state.layouts.is_empty() {
         state.layouts.retain(|id, cached| {
             let .Some(i) = live.lookup_str(id) else { return false }
-            !rows[i].document.blocks.is_empty() && cached.key.revision == rows[i].revision
+            needs_layout(rows[i]) && cached.key.revision == rows[i].revision
         })
     }
     if !state.measured_heights.is_empty() {

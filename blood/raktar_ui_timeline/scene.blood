@@ -116,6 +116,9 @@ priv fn top_wheel<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, send:
     v.on_input(|move event| {
         if event.kind is .Wheel { dy, .. } && dy < 0.0 && state.metrics.offset <= SCROLL_EPSILON &&
             state.view.correction.is_none() && state.history is .Ready { .. } {
+            for (_, prompt) in state.view.prompts.entries() {
+                if prompt.viewport.contains(event.rect.x + event.x, event.rect.y + event.y) { return .Pass }
+            }
             return .Send(send(.Older { epoch: state.epoch, trigger: .NearTop }))
         }
         .Pass
@@ -147,7 +150,7 @@ priv fn draw_timeline<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: T
     if state.key is .None { return }
     let layout = raktar_view.timeline_layout(ui.nonneg_f32(v.width()).to_u64(), ui.nonneg_f32(width).to_u64())
     let area = scroll_area(v.scope_id().child(key))
-    let sig = if state.rows.any({ row => !row.document.blocks.is_empty() }) { font_signature(mut v) } else { 0 }
+    let sig = if state.rows.any({ row => needs_layout(row) }) { font_signature(mut v) } else { 0 }
     let paint = Paint {
         p, width: layout.width.to_f32(), user_width: layout.user_width.to_f32(),
         area, epoch: state.epoch, font_sig: sig,

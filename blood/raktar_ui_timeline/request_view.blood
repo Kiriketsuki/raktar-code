@@ -1,0 +1,52 @@
+namespace raktar_ui_timeline
+
+priv fn prompt_layout<Msg>(mut v: ui.View<Msg>, prompt: raktar_view.SafeText, key: LayoutKey,
+    width: f32) -> CachedLayout {
+    let advance = v.measure_text("M", raktar_ui_base.font(.Code))
+    let text = raktar_ui_base.ApprovalText.new(prompt, raktar_ui_base.approval_columns(width, advance))
+    let cap = raktar_view.APPROVAL_DETAIL_HEIGHT.to_f32()
+    let height = text.height()
+    if height > cap {
+        height = cap + GAP + estimate_label_height(mut v, raktar_ui_base.APPROVAL_SCROLL_HINT, width, .Caption)
+    }
+    CachedLayout { key, layout: Layout { height }, prompt: .Some(move text) }
+}
+
+priv fn prompt_box<Msg: std.Storable>(mut v: ui.View<Msg>, text: raktar_ui_base.ApprovalText,
+    state: Timeline, revision: u64, paint: Paint, send: fn(TimelineEvent) -> Msg) {
+    let metrics = state.view.prompts.lookup(revision) ?? raktar_ui_base.ScrollMetrics {}
+    raktar_ui_base.approval_text_box(mut v, "detail", text, metrics, paint.p,
+        |request| send(.Activate { revision, action: .ScrollPrompt(request) }))
+}
+
+priv fn draw_prompt<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row: Row,
+    prompt: raktar_view.SafeText, paint: Paint, send: fn(TimelineEvent) -> Msg) {
+    let key = layout_key(state, row, paint.width, paint.font_sig)
+    if state.layouts.get_view_str(row.id) is .Some(cached) && cached.key == key &&
+        cached.prompt is .Some(text) {
+        prompt_box(mut v, text, state, row.revision, paint, send)
+        return
+    }
+    let layout = prompt_layout(mut v, prompt, key, paint.width)
+    if layout.prompt is .Some(text) { prompt_box(mut v, text, state, row.revision, paint, send) }
+}
+
+// A long request scrolls inside the row without changing the position of the thread.
+priv fn sync_prompts<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id,
+    drawn: TimelineWindow) -> bool {
+    let next = Map.new<u64, raktar_ui_base.ScrollMetrics>()
+    let changed = false
+    for i in drawn.start..drawn.end {
+        if i >= state.rows.len() { break }
+        let row = state.rows[i]
+        if row.prompt.is_none() { continue }
+        let area = folder(root).child(row.id).child("detail").child("scroll")
+        let metrics = raktar_ui_base.measure_scroll(scene, area)
+        if metrics.viewport.h <= 0.0 { continue }
+        if state.view.prompts.lookup(row.revision) != .Some(metrics) { changed = true }
+        next.insert(row.revision, metrics)
+    }
+    if !changed && next.len() == state.view.prompts.len() { return false }
+    state.view.prompts = move next
+    true
+}

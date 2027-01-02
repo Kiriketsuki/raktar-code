@@ -46,6 +46,8 @@ pub struct Row {
     pub jump: Option<raktar_view.ViewIntent> = .None,
     pub files: Vec<raktar_view.ChangedFile> = [],
     pub details: Vec<str> = [],
+    priv prompt: Option<raktar_view.SafeText> = .None,
+    priv paths_unknown: bool = false,
     priv document_source: Option<DocumentSource> = .None,
     priv revision: u64 = 0,
 }

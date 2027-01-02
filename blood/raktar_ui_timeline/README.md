@@ -34,6 +34,9 @@ The timeline uses these slots for Markdown emphasis.
 1. Draw `timeline` with the chat width in logical pixels and a shared palette.
    Use `timeline_with_requests` to draw an approval card at a waiting request.
    The callback receives the request identifier and column width.
+   The timeline draws the row after the request ends.
+   Expand a file change request to read the paths and command in order.
+   Long prompts scroll inside the row. The paths have no file actions.
 2. Pass events to `handle` with the latest source. Dispatch each returned view intent once.
 3. After layout, call `sync_scroll` with the scene and the timeline root identifier.
    If it returns true, draw again and repeat this step.

@@ -8,9 +8,20 @@ const DEBUG_PRINT: str = "std.dbg"
 const EDGE_LIMIT: str = "10000"
 const WINDOWS_COMMAND_LIMIT: u64 = 32_767
 const CALLER_SHARDS: u64 = 2
+// A cold workspace scan can exceed the fixture limit on Windows.
+const LIVE_QUERY_LIMIT_NS: u64 = 90_000_000_000
+// Leave a minute for cleanup and the query diagnostic before the test runner stops the shard.
+const LIVE_SHARD_LIMIT_NS: u64 = 420_000_000_000
 
 @derive(Copy)
 priv enum CompilerPart { Fixture, Dependencies, Callers(u64) }
+
+priv struct ReportRun {
+    base: str,
+    root: str,
+    part: CompilerPart,
+    started_ns: u64,
+}
 
 @derive(std.Json)
 priv struct ModuleEdge {
@@ -61,10 +72,30 @@ priv fn report_error(query: str, reason: str) -> Violation {
     Violation.Report { query: query.clone(), reason: reason.clone() }
 }
 
-priv fn report_text(query: str, output: std.sys.Output) -> str fails { Violation } {
-    if output.timed_out { fail report_error(query, "The compiler timed out.") }
-    if !(output.status is .Code { code: 0 }) { fail report_error(query, output.stderr) }
-    output.stdout.clone()
+priv fn query_limit_ns(query: str, part: CompilerPart, elapsed: u64) -> u64 fails { Violation } {
+    if part is .Fixture { return FIXTURE_LIMIT_NS }
+    if elapsed >= LIVE_SHARD_LIMIT_NS { fail report_error(query, "The live check timed out before this query.") }
+    std.num.min(LIVE_QUERY_LIMIT_NS, LIVE_SHARD_LIMIT_NS - elapsed)
+}
+
+priv fn report_text(query: str, result: std.Result<std.sys.Output, std.sys.IoError>) -> str fails { Violation } {
+    match result {
+        .Err(error) => fail report_error(query, std.text.show(error)),
+        .Ok(output) => {
+            if output.timed_out { fail report_error(query, "The compiler timed out.") }
+            if !(output.status is .Code { code: 0 }) { fail report_error(query, output.stderr) }
+            output.stdout.clone()
+        },
+    }
+}
+
+priv fn run_query(run: ReportRun, query: str, args: Vec<str>) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Violation } {
+    let now = std.perf.now_ns()
+    let elapsed = if now > run.started_ns { now - run.started_ns } else { 0u64 }
+    let limit = query_limit_ns(query, run.part, elapsed)?
+    let result = try run_compiler(run.base, run.root, args, limit)
+    report_text(query, result)?
 }
 
 // A reopened namespace changes the symbol name but cannot change the source path.
@@ -237,58 +268,63 @@ priv fn with_effects(targets: Map<str, Target>, budget: u64) -> Option<Map<str, 
     .Some(merged)
 }
 
-priv fn check_callers(base: str, root: str, packages: Vec<PackageInfo>, targets: Map<str, Target>)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Violation, std.sys.IoError } {
-    let output = run_compiler(base, root, caller_args(targets))?
-    resolved_callers(packages, targets, report_text(CALLERS, output)?)?
+priv fn check_callers(run: ReportRun, packages: Vec<PackageInfo>, targets: Map<str, Target>, detail: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Violation } {
+    let query = "$CALLERS ($detail)"
+    let text = run_query(run, query, caller_args(targets))?
+    resolved_callers(packages, targets, text) catch {
+        Violation.Report { reason, .. } => fail report_error(query, reason),
+        error => fail error,
+    }
 }
 
 // The dependency map omits tests. The caller kind separates tests from helpers in the same file.
-priv fn check_symbols(
-    base: str, root: str, packages: Vec<PackageInfo>, members: Vec<str>, part: CompilerPart,
-    include_effects: bool,
-) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Violation, std.sys.IoError } {
+priv fn check_symbols(run: ReportRun, packages: Vec<PackageInfo>, members: Vec<str>, include_effects: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Violation } {
     let args: Vec<str> = ["map", "--names", "--json"]
     for member in members {
         args.push("--in")
         args.push(member.clone())
     }
-    let output = run_compiler(base, root, args)?
-    let symbols = workspace_symbols(report_text(SYMBOLS, output)?, members)?
-    let budget = caller_budget(compiler_path()?)?
+    let symbols = workspace_symbols(run_query(run, SYMBOLS, args)?, members)?
+    let program = compiler_path() catch { error => fail report_error(CALLERS, std.text.show(error)) }
+    let budget = caller_budget(program)?
     let batches = caller_batches(symbols, budget)?
-    let selected = shard_indices(batches.len(), part)
+    let selected = shard_indices(batches.len(), run.part)
     let effects_checked = !include_effects
     for pos in 0..selected.len() {
-        let batch = batches[selected[pos]]
+        let index = selected[pos]
+        let batch = batches[index]
+        let detail = "batch ${index + 1} of ${batches.len()}"
         if !effects_checked && pos + 1 == selected.len() {
             if with_effects(batch, budget) is .Some(merged) {
-                check_callers(base, root, packages, merged)?
+                check_callers(run, packages, merged, "$detail with effects")?
                 effects_checked = true
                 continue
             }
         }
-        check_callers(base, root, packages, batch)?
+        check_callers(run, packages, batch, detail)?
     }
-    if !effects_checked { check_callers(base, root, packages, effect_targets())? }
+    if !effects_checked { check_callers(run, packages, effect_targets(), "effects")? }
 }
 
 priv fn inspect_resolved(
     base: str, root: str, part: CompilerPart = .Fixture, include_deps: bool = false,
 ) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Violation } {
+    let run = ReportRun { base: base.clone(), root: root.clone(), part, started_ns: std.perf.now_ns() }
     try {
         let members = workspace_members(read_document("$root/workspace.blood")?)?
         let packages = load_packages(root, members)?
         let check_deps = include_deps || !(part is .Callers(_))
         if check_deps {
-            let deps = run_compiler(base, root, ["map", "--deps", "--json", "--limit", EDGE_LIMIT])?
-            resolved_edges(packages, report_text(DEPENDENCIES, deps)?)?
+            let args = ["map", "--deps", "--json", "--limit", EDGE_LIMIT]
+            resolved_edges(packages, run_query(run, DEPENDENCIES, args)?)?
         }
         if part is .Dependencies {
-            check_callers(base, root, packages, effect_targets())?
+            check_callers(run, packages, effect_targets(), "effects")?
             return
         }
-        check_symbols(base, root, packages, members, part, check_deps)?
+        check_symbols(run, packages, members, check_deps)?
     } catch {
         std.sys.IoError { kind, path } => fail Violation.Io { error: std.sys.IoError { kind, path } },
         error => fail error,

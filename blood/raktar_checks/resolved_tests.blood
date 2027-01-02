@@ -12,14 +12,14 @@ priv fn check_live(part: CompilerPart, include_deps: bool = false)
     if result is .Err(problem) { std.r#test.fail_msg(std.text.show(problem)) }
 }
 
-@timeout(secs: 240)
+@timeout(secs: 480)
 test "the live compiler checks dependencies effects and caller shard 1" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
         check_live(.Callers(0), true)?
     }
 }
 
-@timeout(secs: 240)
+@timeout(secs: 480)
 test "the live compiler checks caller shard 2" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
         check_live(.Callers(1))?
@@ -144,7 +144,26 @@ priv fn sample_targets() -> Map<str, Target> {
     targets
 }
 
+priv fn check_report_timeouts() needs { std.r#test.Asserts } fails { Violation } {
+    let timeout = std.sys.io(.TimedOut, WINDOWS_PROGRAM)
+    let output = std.sys.Output { status: .Code { code: 0 }, stdout: "", stderr: "", timed_out: true }
+    for query in [DEPENDENCIES, SYMBOLS, CALLERS] {
+        let io = try report_text(query, .Err(timeout.clone()))
+        assert io is .Err(.Report { query: name, reason }) && name == query && reason == std.text.show(timeout)
+        let late = try report_text(query, .Ok(output.clone()))
+        assert late is .Err(.Report { query: name, reason }) && name == query && reason.contains("timed out")
+    }
+    assert query_limit_ns(DEPENDENCIES, .Fixture, 0)? == FIXTURE_LIMIT_NS
+    assert query_limit_ns(DEPENDENCIES, .Callers(0), 0)? == LIVE_QUERY_LIMIT_NS
+    assert query_limit_ns(SYMBOLS, .Callers(1), 0)? == LIVE_QUERY_LIMIT_NS
+    assert LIVE_QUERY_LIMIT_NS > FIXTURE_LIMIT_NS
+    assert query_limit_ns(CALLERS, .Callers(1), LIVE_SHARD_LIMIT_NS - 1)? == 1
+    let expired = try query_limit_ns(CALLERS, .Callers(0), LIVE_SHARD_LIMIT_NS)
+    assert expired is .Err(.Report { query, .. }) && query == CALLERS
+}
+
 test "incomplete or malformed compiler reports fail the guard" {
+    check_report_timeouts()?
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
         std.sys.Env.Test.unset("PATH")
         let missing = try inspect_resolved("/store", FIXTURE)
@@ -154,6 +173,9 @@ test "incomplete or malformed compiler reports fail the guard" {
         assert deps is .Err(.Report { query: "map --deps", reason }) && reason.contains("blood")
         let names = try inspect_resolved("/store", FIXTURE, .Callers(1))
         assert names is .Err(.Report { query: "map --names", reason }) && reason.contains("blood")
+        let run = ReportRun { base: "/store", root: FIXTURE, part: .Fixture, started_ns: 0 }
+        let effects = try check_callers(run, [], effect_targets(), "effects")
+        assert effects is .Err(.Report { query: "show --callers --kind all (effects)", reason }) && reason.contains("blood")
     }
     let packages: Vec<PackageInfo> = []
     for report in ["", "{}", r#"{"deps":[],"skipped":1}"#] {

@@ -1,0 +1,96 @@
+namespace raktar_app
+
+@derive(Copy, Eq)
+priv enum RemovalRead { Forget, LastRoute, OtherRoute }
+
+priv fn route_removal_work(mut app: Desktop) -> Work {
+    dispatch(mut app, .Environment { environment_id: "away", action: .RemoveRoute { address: "http://127.0.0.1:1" } })
+    let pulse = work_pulse(mut app)
+    assert pulse.jobs.len() == 1 && confirmed_removal(pulse.jobs[0].intent)
+    app.outgoing = []
+    pulse.jobs[0].clone()
+}
+
+// Only the bridge loses access to the list. The client worker uses the original storage layer throughout.
+priv fn collect_without_list(mut pool: Clients, work: Work, action: RemovalRead) -> Batch
+    needs { ActionHost } fails { raktar_client.Failure } {
+    if action == .Forget {
+        provide { raktar_device.SecureBackend.Unavailable } {
+            assert (try pool.store.load_environments()).is_err()
+            await_removal(mut pool, work)?
+        }
+    } else {
+        provide { raktar_device.SecureBackend.Failing } {
+            let unreadable = try pool.store.load_environments()
+            assert unreadable is .Ok(saved) && saved.status() is .Issue(.Unreadable)
+            await_removal(mut pool, work)?
+        }
+    }
+}
+
+priv fn hold_removal_edit(mut app: Desktop) {
+    edit_message(mut app, "Held edit", "away")
+    app.ticks += EDIT_DELAY_NS
+    let pulse = work_pulse(mut app)
+    let held = hold_device_writes(app, mut pulse)
+    assert pulse.jobs.is_empty() && held.len() == 1
+    assert held[0].intent is .Persist(.SaveThreadText(row)) && row.text == "Held edit"
+    app.outgoing = move held
+}
+
+priv fn removal_without_list(action: RemovalRead) needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, std.json.Bad, raktar_device.DeviceError, raktar_client.Failure, raktar_shell.ShellError } {
+    let home = std.test.TempDir.with_prefix("remove-read")?
+    defer home.close_quiet()
+    let store = raktar_device.DeviceStore { directory: home.path().clone() }
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, secure: true,
+        started: true, entries_loaded: true }
+    defer close_pool(move pool)
+    let app = fixture()
+    let _ = panel_machine(mut app)?
+    let owner = save_machine_data(mut pool, mut app)?
+    let _ = pool.loaded.insert("away")
+    let scene = test_scene(1680.0, 960.0)
+    defer scene.close()
+    let work = if action == .Forget { removal_work(mut scene, mut app) } else { route_removal_work(mut app) }
+    if action == .OtherRoute {
+        // The displayed list still has one route, but another writer has since added a second one.
+        let current = store.load_environments()?
+        let _ = current.put_entry(raktar_client.second_loopback(current.entries[0])?)?
+    }
+    hold_removal_edit(mut app)
+    let queued = Batch {}
+    assert local_job(mut pool, work, mut queued).is_none()
+    let batch = collect_without_list(mut pool, work, action)?
+    let kept = action == .OtherRoute
+    let entries = store.load_environments()?.entries
+    if kept { assert entries.len() == 1 && entries[0].routes.len() == 1 && entries[0].routes[0].route_id == "next" }
+    else { assert entries.is_empty() && store.load_drafts("away").unsent.is_empty() }
+    let retired = batch.removed == ["away"]
+    let done = batch.results.any({ item => item.key == work.key && item.result is .Done })
+    let generation = app.connection
+    apply_batch(mut app, move batch, generation)
+    let bridge = start_bridge(store)?
+    let flushed = flush_device(move bridge, mut app)
+    let text = store.load_drafts("away").composer_text("t")
+    if kept { assert text == .Some("Held edit") && !retired && pool.peers.len() == 1 }
+    else {
+        assert text.is_none()
+        assert retired && pool.peers.is_empty()
+        check_machine_data(store, app, owner)?
+        reload_removed(store, false)?
+    }
+    assert done && flushed
+}
+
+test "a committed Remove discards the held edit when the bridge cannot open the saved list" {
+    provide { ActionFixture } { removal_without_list(.Forget)? }
+}
+
+test "a committed last route removal discards the held edit when the saved list becomes unreadable" {
+    provide { ActionFixture } { removal_without_list(.LastRoute)? }
+}
+
+test "removing one route keeps the held edit when the bridge cannot read the newly added route" {
+    provide { ActionFixture } { removal_without_list(.OtherRoute)? }
+}

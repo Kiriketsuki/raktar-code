@@ -1,0 +1,69 @@
+namespace raktar_app
+
+priv fn switch_then_remove(mut scene: ui.Scene<Message>, mut app: Desktop, connect: bool)
+    needs { raktar_ui_access.Crypto } {
+    let connection: raktar_view.Connection = if connect { .Off } else { .Connecting }
+    app.page.catalogs[1].environment.connection = connection
+    app.access_data.entries[0].machine.connection = connection
+    dispatch(mut app, .OpenSettings { page: .Environments })
+    reconcile(mut app)
+    paint(mut scene, mut app)
+    let actions: Vec<raktar_ui_access.Action> = [.Switch("away"), .Menu("away"), .Remove("away"), .Submit]
+    for action in actions {
+        let id = app.access.id(access_root(), action)
+        click_action(mut scene, mut app, id)
+    }
+    assert app.outgoing.len() == 2
+    assert app.outgoing[0].intent is .Environment { environment_id: "away", action: .Switch(value) } && value == connect
+    assert app.outgoing[1].intent is .Environment { environment_id: "away", action: .Remove }
+    assert app.outgoing[0].key != app.outgoing[1].key
+}
+
+priv fn quit_after_switch(connect: bool) needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, std.json.Bad, raktar_device.DeviceError, raktar_shell.ShellError } {
+    let home = std.test.TempDir.with_prefix("switch-remove")?
+    defer home.close_quiet()
+    let store = raktar_device.DeviceStore { directory: home.path().clone() }
+    let owner = seed_exit_removal(store)?
+    if !connect { let _ = store.load_environments()?.set_enabled("away", true)? }
+    let app = fixture()
+    let _ = panel_machine(mut app)?
+    let scene = test_scene(1680.0, 960.0)
+    defer scene.close()
+    switch_then_remove(mut scene, mut app, connect)
+    let tickets: Vec<u64> = []
+    for job in app.outgoing {
+        if job.owner is .Access(ticket) { tickets.push(ticket) }
+    }
+    assert tickets.len() == 2 && tickets[0] != tickets[1]
+    // Load the remote on this pulse. Both jobs reach a fresh worker before the bridge collects either reply.
+    let bridge = start_bridge(store, true)?
+    let startup = new_desktop("switch-start", 100)
+    project_turn(mut bridge, mut startup)
+    assert submit_work(mut bridge, mut app)
+    assert bridge.waiting.is_some() && app.outgoing.is_empty()
+    edit_message(mut app, "Remove on exit", "away")
+    edit_message(mut app, "Keep on exit", "other")
+    let saved = flush_device(move bridge, mut app)
+    assert !store.load_environments()?.entries.any({ entry => entry.environment_id == "away" })
+    assert saved && app.pending.is_empty() && app.outgoing.is_empty() && app.edits.is_empty()
+    for id in tickets {
+        let replies = 0u64
+        for task in app.access_tasks {
+            if task is .Reply { ticket, reply: .Done } && ticket == id { replies += 1 }
+        }
+        assert replies == 1
+    }
+    reload_removed(store, true)?
+    check_unrelated_exit_data(store, owner)?
+}
+
+@timeout(secs: 120)
+test "a confirmed Remove behind Pause finishes both tickets on immediate quit and survives restart" {
+    provide { ActionFixture } { quit_after_switch(false)? }
+}
+
+@timeout(secs: 120)
+test "a confirmed Remove behind Connect finishes both tickets on immediate quit and survives restart" {
+    provide { ActionFixture } { quit_after_switch(true)? }
+}

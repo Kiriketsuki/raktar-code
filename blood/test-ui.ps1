@@ -7,16 +7,16 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($CI) {
     $Expected = @{
-        raktar_app = 512
+        raktar_app = 519
         raktar_ui_base = 122
         raktar_shell = if ($IsWindows) { 127 } else { 128 }
         raktar_ui_welcome = 71
         raktar_ui_sidebar = 111
-        raktar_ui_requests = 118
+        raktar_ui_requests = 120
         raktar_ui_operations = 106
         raktar_ui_settings = 906
-        raktar_ui_timeline = 176
-        raktar_ui_files = 87
+        raktar_ui_timeline = 179
+        raktar_ui_files = 88
         raktar_ui_access = 257
         raktar_ui_composer = 364
     }

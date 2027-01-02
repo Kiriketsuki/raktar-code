@@ -1,0 +1,99 @@
+namespace raktar_app
+
+// Hold only the sender's deliveries. The device and the server must complete the original requests.
+priv fn hold_opening_reply(mut desk: LiveDesk, key: raktar_shell.EventKey, mut held: Vec<Batch>, mode: bool)
+    -> Completion needs { ActionHost } fails { raktar_client.Failure } {
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while std.sys.Clock.now() < deadline {
+        let batch = action_pulse(mut desk)
+        for i in 0..batch.results.len() {
+            if batch.results[i].key != key { continue }
+            let .Ok(reply) = try batch.results.swap_remove(i) else { fail .InvalidReply }
+            assert (mode && reply.result is .Committed(_)) || (!mode && reply.result is .Done)
+            held.push(move batch)
+            return move reply
+        }
+        held.push(move batch)
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    fail .Timeout
+}
+
+priv fn hold_opening_send(mut desk: LiveDesk, mut scene: ui.Scene<Message>, key: raktar_view.ThreadKey,
+    mut held: Vec<Batch>, mode: bool) -> (str, Completion) needs { ActionHost } fails { raktar_client.Failure } {
+    assert shows_model(desk.app, "small") && desk.app.editor.face.mode == .AcceptEdits
+    if mode { pick_control(mut scene, mut desk.app, .Mode(.AskFirst)) }
+    type_message(mut scene, mut desk.app, "Send before leaving")
+    assert desk.app.editor.face.action == .Send
+    let button = editor_tools(desk.app).child("primary")
+    click_action(mut scene, mut desk.app, button)
+    let (save, id) = for job in desk.app.outgoing {
+        if job.intent is .Persist(.SavePendingText { composer, message_id }) && composer.key == key &&
+            composer.text == "Send before leaving" { break (job.key, message_id.clone()) }
+    } else { fail raktar_client.Failure.InvalidRequest }
+    let reply = hold_opening_reply(mut desk, save, mut held, false)?
+    let saved = desk.pool.store.load_drafts(key.environment_id)
+    assert saved.send_text(key.thread_id, id) == .Some("Send before leaving")
+    if !mode { return (id, move reply) }
+    release_commit(mut desk, move reply)
+    let change = for job in desk.app.outgoing {
+        if job.intent is .Dispatch(cmd) && cmd.body is .SetThreadPermissionMode { thread_id, permission_mode: .AskFirst } &&
+            thread_id == key.thread_id { break job.key }
+    } else { fail raktar_client.Failure.InvalidRequest }
+    (id, hold_opening_reply(mut desk, change, mut held, true)?)
+}
+
+priv fn opening_delivery(app: Desktop, key: raktar_view.ThreadKey, id: str, mode: bool) -> raktar_shell.EventKey {
+    let expected: raktar_ui_composer.Mode = if mode { .AskFirst } else { .AcceptEdits }
+    let sends = [job.clone() for job in app.outgoing if job.intent is .Dispatch(cmd) && cmd.body is .SendMessage { .. }]
+    assert sends.len() == 1
+    let job = sends[0]
+    assert job.environment == key.environment_id && job.owner is .Composer(ticket) &&
+        app.editor.send_mode(ticket) == .Some(expected)
+    assert job.intent is .Dispatch(cmd) && cmd.body is .SendMessage {
+        thread_id, message_id, text: "Send before leaving", delivery: .Automatic
+    } && thread_id == key.thread_id && message_id == id
+    job.key
+}
+
+priv fn switch_opening(mut desk: LiveDesk, mut reader: LiveDesk, mut scene: ui.Scene<Message>,
+    first: raktar_view.PendingText, move held: Vec<Batch>, mode: bool) needs { ActionHost } fails { raktar_client.Failure } {
+    let (id, reply) = hold_opening_send(mut desk, mut scene, first.key, mut held, mode)?
+    choose_row(mut scene, mut desk.app, "early")
+    let visit = desk.app.page.history.visit()
+    assert desk.app.awaiting_catalog.is_none() && desk.app.opening_record.is_none()
+    assert desk.app.page.catalogs[0].readable(first.key.thread_id).is_none()
+    assert desk.app.pending.any({ job => job.key == reply.key })
+    release_commit(mut desk, move reply)
+    let send = opening_delivery(desk.app, first.key, id, mode)
+    let updates = create_before_streams(mut desk, send)?
+    assert wait_live(mut reader, |a| received_count(a, "Send before leaving") == 1 &&
+        a.page.catalogs[0].threads.any({ row => row.record.thread_id == first.key.thread_id &&
+            row.record.permission_mode == if mode { .AskFirst } else { .AcceptEdits } }))
+    assert reader.app.thread is .Some(view) && view.timeline.key == first.key && view.timeline.items.any({ item =>
+        item.body.role == .Some(.User) && item.body.message_id == .Some(id.clone()) &&
+            item.body.text == .Some("Send before leaving")
+    })
+    assert desk.app.page.catalogs[0].readable(first.key.thread_id).is_none()
+    for batch in move held { deliver_action(mut desk, move batch) }
+    for batch in move updates { deliver_action(mut desk, move batch) }
+    assert wait_live(mut desk, |a| thread_ready(a, "early") && a.pending.is_empty() && a.edits.is_empty())
+    check_action_page(mut scene, mut desk.app, "early")
+    assert desk.app.page.history.visit() == visit && desk.app.editor.text().is_empty()
+    assert desk.app.editor.face.mode == .AskFirst && !received_text(desk.app, "Send before leaving")
+    assert desk.app.settings.notices().is_empty()
+    let saved = desk.pool.store.load_drafts(first.key.environment_id)
+    assert saved.send_text(first.key.thread_id, id).is_none() && saved.composer_text(first.key.thread_id).is_none()
+    live_step(mut reader)
+    assert received_count(reader.app, first.text) == 1 && received_count(reader.app, "Send before leaving") == 1
+}
+
+@timeout(secs: 160)
+test "switching threads before the save reply delivers the message from a live page without a catalog row" {
+    provide { ActionFixture } { opening_model_flow(.SwitchAtSave)? }
+}
+
+@timeout(secs: 160)
+test "switching threads before the permission reply delivers the message from a live page without a catalog row" {
+    provide { ActionFixture } { opening_model_flow(.SwitchAtMode)? }
+}

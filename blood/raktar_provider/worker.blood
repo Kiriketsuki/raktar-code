@@ -60,6 +60,7 @@ pub struct Worker {
     priv last_setup: Option<Setup> = .None,
     priv options_changed: bool = false,
     priv native_set: bool = false,
+    priv option_id: str = "",
     priv target: str = "",
     priv marks: Marks = Marks {},
     priv calls: Vec<Call> = [],

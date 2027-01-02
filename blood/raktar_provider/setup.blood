@@ -12,6 +12,7 @@ priv fn Worker.set_option(mut worker: Worker, phase: Phase, key: str, value: str
     }
     worker.options_changed = false
     worker.native_set = false
+    worker.option_id = key.clone()
     worker.target = value.clone()
     worker_issue(mut worker, phase, move id, move line)
 }
@@ -90,6 +91,27 @@ priv fn Worker.prompt(mut worker: Worker) fails { ProviderError } {
     worker_issue(mut worker, .Prompt, move id, move line)
 }
 
+priv fn same_selection(worker: Worker, change: ModelChange) -> bool {
+    match change {
+        .Set { id, .. } => !worker.native_set && worker.option_id == id,
+        .Native { .. } => worker.native_set,
+        .Keep | .Missing => false,
+    }
+}
+
+// A changed option can require another ID, a native call or no call at all.
+priv fn worker_replace_selection(mut worker: Worker, index: u64, now: Time) fails { ProviderError } {
+    if worker.outbound[index].sent == 0 {
+        let _ = worker.outbound.remove(index) catch { _ => fail ProviderError.InvalidTurn }
+        return worker_setup(mut worker, now)?
+    }
+    // A partial selection cannot share a pipe with its replacement. Reload the same session within the launch limit.
+    if worker.starts < MAX_STARTS { return worker_restart(mut worker) }
+    worker_disconnect(mut worker)
+    let text = "The agent changed its model choices before setup finished. Try again."
+    worker_fail_turn(mut worker, text, .None, now)?
+}
+
 // Use the last applicable options in the read batch, including any setup answer.
 priv fn worker_check_choice(mut worker: Worker, now: Time) fails { ProviderError } {
     if worker.phase == .CheckModel { return worker_setup(mut worker, now)? }
@@ -97,18 +119,13 @@ priv fn worker_check_choice(mut worker: Worker, now: Time) fails { ProviderError
     let .Some(index) = worker_session_call_index(worker) else { return }
     let .Some(input) = worker.input else { fail ProviderError.InvalidTurn }
     let selecting = worker.phase == .SetModel
+    // A queued call still needs its answer unless the choice, option ID or method changed.
     let change = session_model(worker.session, input.model, selecting)
-    if selecting {
-        // With resend enabled, only an unlisted default or auto choice keeps the current model.
-        if change is .Keep && worker.outbound[index].sent == 0 {
-            let _ = worker.outbound.remove(index) catch { _ => fail ProviderError.InvalidTurn }
-            worker.setup_mode()?
-        }
-        return
+    if change is .Missing {
+        let _ = worker_discard_choice(mut worker)
+        return worker_model_failure(mut worker, now)?
     }
-    if !(change is .Missing) { return }
-    // A later frame cannot follow a partial prompt on this pipe. Keep the native session for the next load.
-    if !worker_keep_answers(mut worker) { worker_disconnect(mut worker) }
-    worker.last_setup = .None
-    worker_model_failure(mut worker, now)?
+    if selecting && !same_selection(worker, change) {
+        worker_replace_selection(mut worker, index, now)?
+    }
 }

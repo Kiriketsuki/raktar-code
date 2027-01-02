@@ -2,8 +2,8 @@ namespace raktar_provider
 
 priv const CLOSE_IDLE_MS: u64 = 100
 
-@derive(Copy)
-priv enum CloseReason { Orderly, Settings }
+@derive(Copy, Eq)
+priv enum CloseReason { Orderly, Settings, Replace }
 
 priv fn worker_draining(worker: Worker) -> bool {
     worker.phase == .Closing || worker.restart_pending
@@ -43,9 +43,12 @@ priv fn worker_begin_close(mut worker: Worker, live: bool, now: Time, reason: Cl
     worker.deadline = .Some(now.ms.saturating_add(CLOSE_MS))
 }
 
-priv fn worker_closed<P: ?Discard + Ports>(mut worker: Worker, now: Time, mut ports: P) {
+priv fn worker_closed<P: ?Discard + Ports>(mut worker: Worker, now: Time, mut ports: P,
+    reason: CloseReason = .Orderly)
+{
     worker_disconnect(mut worker)
-    worker_release(mut worker, .Closed, mut ports)
+    // The same owner still needs its reservation while an unfinished start changes settings.
+    if reason != .Replace { worker_release(mut worker, .Closed, mut ports) }
     worker.phase = .Closed
     worker.record.status = .Stopped
     worker.conversation.worker_id = .None
@@ -108,7 +111,7 @@ priv fn Agent.finish_close<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, 
             raktar_host.sleep_ns(CLOSE_POLL_NS)
         }
     }
-    worker_closed(mut agent.worker, Time.now(), mut ports)
+    worker_closed(mut agent.worker, Time.now(), mut ports, reason)
     agent_reap(mut agent)?
 }
 
@@ -132,6 +135,8 @@ priv fn worker_replace(mut worker: Worker) {
     next.item_count = worker.item_count
     next.request_count = worker.request_count
     next.turn_count = worker.turn_count
+    next.lease = worker.lease.take()
+    next.attached = worker.attached
     next.observations = std.mem.take(mut worker.observations)
     next.logs = std.mem.take(mut worker.logs)
     worker = move next
@@ -142,20 +147,22 @@ pub fn Agent.settings<P: ?Discard + Ports>(mut agent: Agent, next: Provider, mut
 {
     if agent.worker.phase == .Closed || !agent.worker.provider.changed(next) { return }
     let starting = agent.worker.busy() && agent.worker.turn.is_none() && agent.worker.starts < MAX_STARTS
-    // Close finishes a partial line. A settings change must not send that prompt again.
-    let partial = agent.worker.phase == .Prompt && worker_session_call_index(agent.worker) is .Some(i) &&
-        agent.worker.outbound[i].sent != 0
-    if starting && !partial {
-        let input = agent.worker.input.clone()
+    // An ordinary close can finish a partial line. Only the replacement may send this turn.
+    let _ = worker_discard_choice(mut agent.worker)
+    if starting {
+        let .Some(turn) = move agent.worker.input.take() else { fail ProviderError.InvalidTurn }
         let count = agent.worker.starts
-        agent.worker.input = .None
-        agent.close(mut ports)?
-        if input is .Some(turn) {
-            worker_replace(mut agent.worker)
-            let thread = agent.worker.conversation.thread_id.clone()
-            worker_start(mut agent.worker, next, thread, turn, Time.now(), mut ports)?
-            agent.worker.starts = count
-        }
+        let same = agent.worker.provider.config.provider_id == next.config.provider_id
+        let keep = same && next.endpoint.is_some() && provider_valid(next)
+        let reason = if keep { CloseReason.Replace } else { CloseReason.Orderly }
+        let resumed = false
+        defer { if !resumed { worker_release(mut agent.worker, .Abandoned, mut ports) } }
+        agent.finish_close(mut ports, reason) catch { _ => fail ProviderError.Cleanup }
+        worker_replace(mut agent.worker)
+        let thread = agent.worker.conversation.thread_id.clone()
+        worker_start(mut agent.worker, next, thread, turn, Time.now(), mut ports)?
+        agent.worker.starts = count
+        resumed = agent.worker.busy()
         return
     }
     agent.finish_close(mut ports, .Settings) catch { _ => fail ProviderError.Cleanup }

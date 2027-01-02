@@ -109,7 +109,17 @@ priv struct Handoff {
     limits: Option<raktar_host.Shutdown> = .None,
     started: u64 = 0,
     held_ns: u64 = 0,
+    drain_begin: u64 = 0,
+    drain_end: u64 = 0,
     delay_answer: bool = false,
+}
+
+// The real expiry layer exits the test process before a final assertion can report the timeout.
+priv layer ReportExpiry: raktar_runtime.Expiry needs { raktar_runtime.Expiry, std.sys.Stdio } {
+    fn force() {
+        std.sys.Stdio.eprintln("The shutdown timer forced process exit.")
+        raktar_runtime.Expiry.force()
+    }
 }
 
 priv layer StopAfterChoice(move launch: str, move handoff: std.sync.Shared<std.sync.Mutex<Handoff>>):
@@ -146,7 +156,7 @@ priv fn delay_store(path: str, handoff: std.sync.Shared<std.sync.Mutex<Handoff>>
 
 // Hold the durable reply until admission closes. This removes any scheduling race with the next action claim.
 priv layer HeldChoice(move path: str, move ready: std.sync.Sink<()>, move handoff: std.sync.Shared<std.sync.Mutex<Handoff>>):
-    raktar_runtime.Server needs { raktar_runtime.Server, std.sys.Clock, std.sys.Fs } {
+    raktar_runtime.Server needs { raktar_runtime.Server, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     defer release_chooser(move ready)
 
     fn phase(value: raktar_runtime.Phase) {
@@ -184,6 +194,22 @@ priv layer HeldChoice(move path: str, move ready: std.sync.Sink<()>, move handof
         }
         next
     }
+
+    fn drain(limits: raktar_host.Shutdown) fails { raktar_runtime.Failure } {
+        let start = raktar_host.now_ns()
+        let result = try raktar_runtime.Server.drain(limits)
+        let end = raktar_host.now_ns()
+        handoff.with_mutex { state =>
+            state.drain_begin = start
+            state.drain_end = end
+            if state.blocked {
+                let duration = end - start
+                let left = limits.end.remaining_at(end)
+                std.sys.Stdio.eprintln("Worker cleanup took $duration ns and left $left ns to exit.")
+            }
+        }
+        result?
+    }
     ..
 }
 
@@ -207,7 +233,22 @@ priv fn check_choice(choice: Choice, after: ApprovalView, decision: raktar_messa
     assert answered == 1
 }
 
-priv fn run_held(c: ApprovalCase, blocked: Option<LockedWrite>, delay_answer: bool = false) -> (Choice, Option<PeerResults>)
+priv fn record_stall(handoff: std.sync.Shared<std.sync.Mutex<Handoff>>, kind: LockedWrite, elapsed: u64, sample: u64)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, raktar_wire.ErrorPayload } {
+    let state = handoff.with_mutex { value => value.clone() }
+    assert state.blocked
+    let .Some(limits) = state.limits else { fail invalid() }
+    assert limits.force.is_expired() && !limits.end.is_expired()
+    let name = if kind == .Rename { "blocked-rename" } else { "blocked-answer" }
+    let before = state.drain_begin - state.started
+    let workers = state.drain_end - state.drain_begin
+    let tail = elapsed - (state.drain_end - state.started)
+    let times = "elapsed_ns=$elapsed wait_ns=$before workers_ns=$workers finish_ns=$tail"
+    stop_report("$name-$sample", "$times result=failed agent=gone")?
+}
+
+priv fn run_held(c: ApprovalCase, blocked: Option<LockedWrite>, delay_answer: bool = false, sample: u64 = 0)
+    -> (Choice, Option<PeerResults>)
     needs { ServerHost, AddressLookup, ClientHost, raktar_runtime.Control }
     fails { raktar_crypto.StartupError, raktar_runtime.Failure, raktar_wire.ErrorPayload, std.sys.IoError, std.Malformed } {
     let launch = launch_line(c.home, c.port)?
@@ -228,7 +269,7 @@ priv fn run_held(c: ApprovalCase, blocked: Option<LockedWrite>, delay_answer: bo
         let handoff = std.sync.Shared.new_mutex(Handoff { delay_answer })
         defer handoff.release_mutex()
         let outcome = provide {
-            StopAfterChoice(launch.clone(), handoff.share()), HeldChoice(c.log.clone(), signal.share(), handoff.share()),
+            ReportExpiry, StopAfterChoice(launch.clone(), handoff.share()), HeldChoice(c.log.clone(), signal.share(), handoff.share()),
         } {
             try raktar_runtime.run(options(c.home), ActionCheck {})
         }
@@ -236,13 +277,9 @@ priv fn run_held(c: ApprovalCase, blocked: Option<LockedWrite>, delay_answer: bo
         let .Some(choice) = thread.join() else { fail invalid() }
         assert !raktar_host.owner_alive(choice.agent)?
         assert elapsed < STOP_LIMIT_NS
-        if blocked.is_some() {
-            assert handoff.with_mutex({ state => state.blocked })
+        if blocked is .Some(kind) {
             assert outcome is .Err(.Shutdown)
-            let .Some(limits) = handoff.with_mutex({ state => state.limits }) else { fail invalid() }
-            assert limits.force.is_expired() && !limits.end.is_expired()
-            let name = if blocked == .Some(.Rename) { "blocked-rename" } else { "blocked-answer" }
-            stop_report(name, "elapsed_ns=$elapsed result=failed agent=gone")?
+            record_stall(handoff, kind, elapsed, sample)?
         } else {
             let report = outcome?
             assert report.cause == .StopRequest && !report.forced && !report.limits.end.is_expired()

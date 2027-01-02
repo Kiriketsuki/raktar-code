@@ -1,5 +1,7 @@
 namespace raktar_server
 
+priv const STALL_SAMPLES: u64 = 3
+
 // A private image name lets the Windows runner identify just this test's agent before the next check starts.
 priv fn isolate_peer(mut c: ApprovalCase) needs { std.sys.Fs } fails { std.sys.IoError } {
     if !(std.os.target() is .Windows) { return }
@@ -47,7 +49,7 @@ priv fn active_peer(c: ApprovalCase, parent: Option<u64> = .None) -> u64 needs {
     pids[0]
 }
 
-priv fn stalled_commit(kind: LockedWrite) needs { ServerHost, AddressLookup, ClientHost, raktar_runtime.Control }
+priv fn stalled_commit(kind: LockedWrite, sample: u64) needs { ServerHost, AddressLookup, ClientHost, raktar_runtime.Control }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_host.HostError, raktar_crypto.StartupError,
         raktar_runtime.Failure, raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError,
         raktar_wire.ErrorPayload, raktar_transport.ClientError } {
@@ -55,7 +57,7 @@ priv fn stalled_commit(kind: LockedWrite) needs { ServerHost, AddressLookup, Cli
     defer dir.close()?
     let c = approval_case(dir.path())?
     isolate_peer(mut c)?
-    let (choice, _) = run_held(c, .Some(kind))?
+    let (choice, _) = run_held(c, .Some(kind), false, sample)?
     let peer = peer_results(c.log)?
     assert peer.checking && !peer.late_check
     let next = test_port()?
@@ -70,13 +72,13 @@ priv fn stalled_commit(kind: LockedWrite) needs { ServerHost, AddressLookup, Cli
 @timeout(secs: 120)
 test "05 B214 the server reaps a busy agent while a rename waits at the writer bridge" {
     provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
-        stalled_commit(.Rename)?
+        for sample in 0..STALL_SAMPLES { stalled_commit(.Rename, sample)? }
     }
 }
 
 @timeout(secs: 120)
 test "05 B38 B214 the server reaps the agent without guessing the answer held at the writer bridge" {
     provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
-        stalled_commit(.Answer)?
+        for sample in 0..STALL_SAMPLES { stalled_commit(.Answer, sample)? }
     }
 }

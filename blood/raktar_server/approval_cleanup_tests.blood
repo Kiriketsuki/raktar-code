@@ -1,0 +1,105 @@
+namespace raktar_server
+
+priv const OWNER_DELAY_NS: u64 = 300_000_000
+priv const ANSWER_HELD: str = r#"{"stage":"answer_held"}"#
+
+// The owner record stays in place until after the writer closes. Measure the actual removal in the child.
+priv layer SlowOwnerRemoval: std.sys.Fs needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    fn remove(path: str) fails { std.sys.IoError } {
+        if !path.ends_with("owner.json") { return std.sys.Fs.remove(path)? }
+        std.sys.Stdio.eprintln("The server reached the delayed removal of owner.json.")
+        let start = raktar_host.now_ns()
+        raktar_host.sleep_ns(OWNER_DELAY_NS)
+        std.sys.Fs.remove(path)?
+        let elapsed = raktar_host.now_ns() - start
+        std.sys.write_text("${path}.delay", "$elapsed")?
+    }
+    ..
+}
+
+priv fn owner_delay(home: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    assert !std.sys.Fs.exists(std.path.join(home, "owner.json"))?
+    let elapsed = std.num.parse_u64(std.sys.Fs.read_text(std.path.join(home, "owner.json.delay"))?)?
+    assert elapsed >= OWNER_DELAY_NS
+    elapsed
+}
+
+// Signal the parent only after the named answer reaches the real writer bridge.
+priv layer HoldAnswer: raktar_runtime.Server needs { raktar_runtime.Server, std.sys.Stdio } {
+    fn request() -> Option<raktar_runtime.StoreRequest> {
+        let next = raktar_runtime.Server.request()
+        if next is .Some(request) && request.value is .Commit(batch) && batch.command.command_id == "locked" {
+            let sent: Option<()> = try raktar_host.write_control(ANSWER_HELD)
+            assert sent.is_some()
+            return .None
+        }
+        next
+    }
+    ..
+}
+
+priv fn serve_held_answer(home: str) needs { ServerHost, AddressLookup, raktar_runtime.Control }
+    fails { raktar_runtime.Failure } {
+    let stage = starter(host_facts(VERSION))?
+    let result = provide { Environment(move stage), SlowOwnerRemoval } {
+        provide { HoldAnswer, ReportExpiry } { try raktar_runtime.run(options(home), ActionCheck {}) }
+    }
+    let .Err(problem) = result else { fail raktar_runtime.Failure.Shutdown }
+    assert problem is .Shutdown
+    std.sys.Process.exit(problem.exit_code())
+}
+
+priv fn held_answer_exit() needs { Integration }
+    fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError,
+        raktar_crypto.StartupError, raktar_runtime.Failure, raktar_transport.ListenError, raktar_messages.CodecError,
+        http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let c = approval_case(dir.path())?
+    isolate_peer(mut c)?
+    let child = launch_delayed(c)?
+    defer child.dispose()?
+    let (token, before) = open_pair(c)?
+    let agent = active_peer(c, .Some(child.pid()))?
+    start_slow_check(c, token)?
+    block_write(c, token, .Answer, before.projection)?
+    assert child.read_control_within(START_NS)? is .Message(line) && line == ANSWER_HELD
+    let start = raktar_host.now_ns()
+    send_line(mut child, r#"{"kind":"stop_request"}"#)?
+    let status = child.wait_until(raktar_host.Deadline.from_start(start, PARENT_WAIT_NS))?
+    let elapsed = raktar_host.now_ns() - start
+    let owner = std.sys.Fs.exists(std.path.join(c.home, "owner.json"))?
+    std.sys.Stdio.eprintln("The blocked answer stopped after $elapsed ns. The owner record remains=$owner.")
+    assert status is .Code(1) && saw_store_failure(mut child)?
+    assert elapsed < STOP_LIMIT_NS && !owner && !raktar_host.owner_alive(agent)?
+    let delay = owner_delay(c.home)?
+    let peer = peer_results(c.log)?
+    assert peer.checking && !peer.late_check
+    let next = test_port()?
+    let restarted = launch_server(c.home, next, false)?
+    defer restarted.dispose()?
+    let after = approval_snapshot(next, token)?
+    check_locked_result(.Answer, before.projection, after.projection, peer)
+    check_approval_replay(next, token, before.cursor, after.projection)?
+    stop_child(mut restarted, c.home)?
+    stop_report("owner-answer", "elapsed_ns=$elapsed owner_ns=$delay exit=1 agent=gone")?
+}
+
+@timeout(secs: 120)
+test "05 B214 a stalled answer leaves time to remove the owner record and exit" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_held_answer(home)? }
+        else { held_answer_exit()? }
+    }
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "05 B214 a surviving child leaves time for slow storage cleanup and a successful exit" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) {
+            let report = provide { SlowOwnerRemoval, ReportExpiry } { run(options(home))? }
+            assert report.cause == .StopRequest && !report.forced
+        } else { during_group_wait(true, true)? }
+    }
+}

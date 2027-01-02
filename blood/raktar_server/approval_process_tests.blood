@@ -40,14 +40,14 @@ priv fn start_group(c: ApprovalCase, server: u64, exits: bool) -> (str, u64, u64
     (token, leader, children[0], pipe)
 }
 
-priv fn during_group_wait(exits: bool) needs { Integration }
+priv fn during_group_wait(exits: bool, slow_owner: bool = false) needs { Integration }
     fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError, raktar_crypto.StartupError,
         raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError, raktar_wire.ErrorPayload,
         raktar_transport.ClientError } {
     let dir = std.test.TempDir.new()?
     defer dir.close()?
     let c = approval_case(dir.path())?
-    let server = launch_server(c.home, c.port)?
+    let server = if slow_owner { launch_delayed(c)? } else { launch_server(c.home, c.port)? }
     defer server.dispose()?
     let (token, leader, descendant, pipe) = start_group(c, server.pid(), exits)?
     create_dialog(c.port, token)?
@@ -68,17 +68,24 @@ priv fn during_group_wait(exits: bool) needs { Integration }
     let reply = raktar_host.Deadline.from_start(start, CHECK_EXIT_NS)
     while !reply.is_expired() && peer_results(c.log)?.cancelled == 0 { raktar_host.sleep_ns(POLL_NS) }
     let early = peer_results(c.log)?
-    wait_stopped(mut server, c.home, limits)?
+    try { wait_stopped(mut server, c.home, limits)? } catch {
+        error => {
+            let waited = raktar_host.now_ns() - start
+            std.sys.Stdio.eprintln("The group stop failed after $waited ns.")
+            fail error
+        },
+    }
     assert wait_for_exit(descendant, limits.end)?
     let elapsed = raktar_host.now_ns() - start
     assert elapsed < STOP_LIMIT_NS && !raktar_host.owner_alive(leader)? && !raktar_host.owner_alive(others[0])?
     assert early.cancelled == 1 && early.declined == 1 && early.replies == APPROVAL_COUNT
     let peer = peer_results(c.log)?
     assert peer.replies == APPROVAL_COUNT && peer.closes == OVERLAP_AGENTS
+    let delay = if slow_owner { owner_delay(c.home)? } else { 0u64 }
     check_restart(c, Choice { token, before, request_id }, true)?
-    let name = if exits { "descendant" } else { "group" }
+    let name = if slow_owner { "owner-group" } else if exits { "descendant" } else { "group" }
     let overlap = start - seen
-    stop_report(name, "overlap_ns=$overlap elapsed_ns=$elapsed exit=0 agents_gone=2 child=gone replies=${peer.replies}")?
+    stop_report(name, "overlap_ns=$overlap elapsed_ns=$elapsed owner_ns=$delay exit=0 agents_gone=2 child=gone replies=${peer.replies}")?
 }
 
 @target(os: "linux")

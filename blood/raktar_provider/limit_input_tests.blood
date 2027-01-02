@@ -47,16 +47,20 @@ priv fn trace_input(mut agent: Agent, mut ports: TestPorts, bytes: std.bytes.Byt
             if agent.closing.partial && trace.follow_ns == 0 { trace.follow_ns = now - start }
         }
         if step == .Stopped { break }
+        // Withhold the first refill until a stalled writer lets the group sleep.
+        if given == REFILL_BYTES && step == .Retry { continue }
         if given < bytes.len() && (step is .Partial | .Retry) { given = refill_limit(mut agent, bytes, given) }
         if step is .Idle | .Partial {
+            let pause = raktar_host.now_ns()
             raktar_host.sleep_ns(std.num.min(CLOSE_POLL_NS, until.remaining_ns()))
             if step == .Partial {
                 trace.pauses += 1
                 if trace.permission_ns == 0 { trace.before += 1 }
-                trace.asleep_ns += raktar_host.now_ns() - now
+                trace.asleep_ns += raktar_host.now_ns() - pause
             }
         }
     }
+    // A timeout can leave the decoder open. A line over the limit closes it before process cleanup.
     let state = agent.closing.decoder.feed("")
     trace.rejected = state.len() == 1 && state[0] is .Closed
     trace.partial = agent.closing.decoder.finish()
@@ -64,7 +68,7 @@ priv fn trace_input(mut agent: Agent, mut ports: TestPorts, bytes: std.bytes.Byt
 }
 
 priv fn trace_limit(split: bool) -> LimitTrace needs { ProviderHost, std.r#test.Asserts }
-    fails { std.sys.IoError, Malformed, NotFound, ProviderError }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
 {
     let dir = peer_dir()?
     defer dir.close()?
@@ -76,7 +80,11 @@ priv fn trace_limit(split: bool) -> LimitTrace needs { ProviderHost, std.r#test.
     if split {
         let ends = receive_burst(mut agent, mut bytes, 2)?
         assert ends[1] == raktar_provider_acp.MAX_LINE_BYTES + 1 && ends[2] == bytes.len()
-        assert std.sys.Fs.read_text(dir.join("limit")?)?.contains("session/prompt")
+        let request = std.json.Doc.parse(bytes.to_str_range(ends[1], ends[2] - 1)?)?
+        assert case_text(request.root(), "method")? == "session/request_permission"
+        assert case_text(request.root(), "id")? == "permission-1"
+        let prior = std.sys.Fs.read_text(dir.join("limit")?)?
+        assert prior.contains("session/prompt") && !prior.contains("cancelled")
     }
     let start = raktar_host.now_ns()
     let limit = raktar_host.Shutdown.at(start)
@@ -96,9 +104,11 @@ priv fn check_limit_progress() needs { ProviderHost, std.r#test.Asserts }
 {
     let live = trace_limit(false)?
     let split = trace_limit(true)?
+    let detail = "Live pipe. ${describe_limit(live)} Staggered pipe. ${describe_limit(split)}"
     let received = count_lines(live.log, "cancelled") == 1 && count_lines(split.log, "cancelled") == 1
-    std.r#test.assert_msg(received && live.rejected && split.rejected,
-        "Live pipe. ${describe_limit(live)} Staggered pipe. ${describe_limit(split)}")
+    std.r#test.assert_msg(received, "Each peer needs one reply after the valid line. $detail")
     check_close_log(live.log, 1)?
     check_close_log(split.log, 1)?
+    std.r#test.assert_msg(live.rejected && split.rejected, "Both decoders must reject the next line. $detail")
+    assert split.before > 0
 }

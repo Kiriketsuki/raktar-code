@@ -1,0 +1,141 @@
+namespace raktar_ui_timeline
+
+priv const WAITING_MESSAGE: str = r#"{"message_id":"u2","created_at":1500,"text":"North\nSouth"}"#
+
+priv fn waiting_rows(src: TimelineSource) -> Vec<raktar_view.QueueRow> {
+    let input = src.timeline
+    raktar_view.queue_rows(input.key, input.runs, input.catalogs, .None)
+}
+
+// A duplicate can paint under a different row key, outside the expected message body.
+priv fn line_copies(scene: ui.Scene<Message>, frame: ui.engine.FrameBuffers, line: str) -> u64 {
+    let copies = 0u64
+    for run in frame.runs {
+        if run.rgba[3] == 0 || run.byte_len == 0 { continue }
+        let start = run.byte_off.to_u64()
+        let end = start + run.byte_len.to_u64()
+        let text = std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of()[start..end])
+        if text.contains(line) { copies += 1 }
+    }
+    copies
+}
+
+priv fn queue_early_message(mut src: TimelineSource) {
+    let .Some(message) = src.timeline.optimistic.clone() else {
+        assert false
+        return
+    }
+    let run = src.timeline.runs[0].clone()
+    run.run_id = "r2"
+    run.ordinal = 2
+    run.user_message_id = message.message_id.clone()
+    run.delivery = .Queue
+    run.status = .Queued
+    run.current_attempt = .Some("two")
+    run.started_at = .None
+    run.requested_at = message.created_at
+    run.queued_message = .Some(move message)
+    src.timeline.runs.push(move run)
+}
+
+priv fn check_waiting(scene: ui.Scene<Message>, app: Window, early: ui.Id) -> raktar_view.QueueRow {
+    let waiting = waiting_rows(app.src)
+    assert waiting.len() == 1 && waiting[0].target.thread == app.src.timeline.key
+    assert waiting[0].target.run_id == "r2" && waiting[0].message_id == "u2" && waiting[0].text == "North\nSouth"
+    assert !app.state.rows.any({ entry => entry.record.kind is .Message(m) &&
+        (m.message_id == "u2" || m.text == "North\nSouth") })
+    assert scene.rect_of(early) is .None
+    let frame = message_frame(scene, app)
+    assert line_copies(scene, frame, "North") == 0 && line_copies(scene, frame, "South") == 0
+    waiting[0].clone()
+}
+
+priv fn start_waiting_run(mut src: TimelineSource) fails { std.json.Bad } {
+    let run = src.timeline.runs[1].clone()
+    let .Some(message) = run.queued_message.clone() else {
+        assert false
+        return
+    }
+    end_run(mut src)
+    run.status = .Starting
+    run.ordinal = 3
+    run.started_at = src.timeline.runs[0].completed_at
+    run.queued_message = .None
+    src.timeline.runs[1] = run.clone()
+    add_item(mut src, 3, "user", message.text)?
+    let item = src.timeline.items[2].clone()
+    item.run_id = .Some(run.run_id.clone())
+    item.attempt_id = run.current_attempt.clone()
+    item.item_id = "message:${message.message_id}"
+    item.body.message_id = .Some(message.message_id.clone())
+    item.body.created_at = .Some(message.created_at)
+    item.updated_at = src.timeline.now
+    // The first item in the update belongs after the previous answer in committed order.
+    src.timeline.items = [item, src.timeline.items[0].clone(), src.timeline.items[1].clone()]
+}
+
+priv fn check_started(scene: ui.Scene<Message>, app: Window, queued: raktar_view.QueueRow, early: ui.Id) {
+    assert waiting_rows(app.src).is_empty()
+    let copies = 0u64
+    for entry in app.state.rows {
+        if entry.record.kind is .Message(m) && (m.message_id == queued.message_id || m.text == queued.text) { copies += 1 }
+    }
+    assert copies == 1 && row(app, 2) == early
+    let current = app.state.rows[2]
+    assert current.record.run_id == queued.target.run_id && current.record.item_id == "message:${queued.message_id}"
+    assert current.record.kind is .Message(m) && m.role is .User && !m.optimistic &&
+        m.message_id == queued.message_id && m.text == queued.text
+    assert current.document.plain() == queued.text && scene.a11y.speak(early.child("heading")).contains("You")
+    let frame = message_frame(scene, app)
+    let first = painted_text(scene, frame, row(app, 0), "Start", app.palette.text)
+    let prior = painted_text(scene, frame, row(app, 1), "Earlier", app.palette.text)
+    let top = painted_text(scene, frame, early.child("body"), "North", app.palette.text)
+    let bottom = painted_text(scene, frame, early.child("body"), "South", app.palette.text)
+    assert first.bottom() <= prior.y && prior.bottom() <= top.y && top.bottom() <= bottom.y
+    assert painted_count(frame, bounds(scene, early)) == 2
+    assert line_copies(scene, frame, "North") == 1 && line_copies(scene, frame, "South") == 1
+}
+
+test "11 A4 B7 B8 B9 E9 and 10 B23 the queued message returns once at start and keeps both lines during the reply" {
+    let scene = ui.Scene.open<Message>(CAPACITY, MESSAGE_SCENE_WIDTH, MESSAGE_SCENE_HEIGHT)
+    defer scene.close()
+    let app = Window { src: running()? }
+    app.src.timeline.optimistic = .Some(std.json.decode(WAITING_MESSAGE)?)
+    refresh(mut scene, mut app)
+    let last = app.state.rows.len() - 1
+    assert app.state.rows[last].record.kind is .Message(m) && m.optimistic && m.message_id == "u2"
+    let early = row(app, last)
+    let _ = painted_text(scene, message_frame(scene, app), early.child("body"), "North", app.palette.text)
+
+    queue_early_message(mut app.src)
+    refresh(mut scene, mut app)
+    let queued = check_waiting(scene, app, early)
+    app.src.timeline.optimistic = .None
+    add_item(mut app.src, 2, "assistant", "Earlier")?
+    refresh(mut scene, mut app)
+    assert check_waiting(scene, app, early) == queued
+
+    start_waiting_run(mut app.src)?
+    refresh(mut scene, mut app)
+    assert app.state.rows.len() == 5 && app.state.rows[4].record.kind is .Activity(.Starting)
+    check_started(scene, app, queued, early)
+
+    app.src.timeline.runs[1].status = .Running
+    add_item(mut app.src, 4, "assistant", "New")?
+    app.src.timeline.items[3].run_id = .Some(queued.target.run_id.clone())
+    app.src.timeline.items[3].attempt_id = app.src.timeline.runs[1].current_attempt.clone()
+    app.src.timeline.items[3].updated_at = app.src.timeline.now
+    app.src.timeline.items[3].status = .Running
+    app.src.timeline.items[3].body.streaming = .Some(true)
+    refresh(mut scene, mut app)
+    check_started(scene, app, queued, early)
+    stream_text(mut app.state, mut app.src, 3, "i4", "er")
+    scene.invalidate()
+    settle(mut scene, mut app)
+    check_started(scene, app, queued, early)
+    let reply = painted_text(scene, message_frame(scene, app), row(app, 4), "Newer", app.palette.text)
+    assert bounds(scene, early).bottom() <= reply.y
+    app.src.generation += 1
+    refresh(mut scene, mut app)
+    check_started(scene, app, queued, early)
+}

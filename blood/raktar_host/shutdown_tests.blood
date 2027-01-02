@@ -2,6 +2,36 @@ namespace raktar_host
 
 priv const SHORT_STOP_NS: u64 = 200_000_000
 priv const SLOW_STOP_NS: u64 = 2_000_000_000
+priv const LIVE_GRACE_MS: i64 = 5_000
+priv const SESSION_WAIT_SECONDS: i64 = 10
+
+@target(os: "linux", os: "macos")
+test "host spec05_a27_b99 spec05_a28_b108 a live leader gets five seconds after input closes" {
+    provide { ProcessHost, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let child = spawn(script_spec("trap '' TERM; echo ready; exec sleep 30", ""))?
+        defer child.dispose()?
+        assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("ready")
+        let ready = now_ns()
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.reset()
+            std.sys.Clock.Test.advance(std.time.Duration { ns: ready.to_i64() })
+            let outer = Deadline.after(TEST_WAIT_NS)
+            // The time spent waiting for session close cannot consume the normal signal grace period.
+            std.sys.Clock.Test.advance(std.time.seconds(SESSION_WAIT_SECONDS))
+            assert !child.stdin_closed() && child.try_wait()?.is_none()
+            let force = Deadline.after(std.time.millis(LIVE_GRACE_MS).ns.to_u64())
+            child.begin_stop(outer)?
+            assert child.stdin_closed() && child.force == .Some(force)
+            std.sys.Clock.Test.advance(std.time.millis(LIVE_GRACE_MS - 1))
+            assert child.try_wait()?.is_none() && !child.group_done
+            std.sys.Clock.Test.advance(std.time.millis(1))
+            let _ = child.try_wait()?
+            assert child.group_done
+        }
+        assert child.wait_until(Deadline.after(TEST_WAIT_NS))? == .Signal(SIGKILL.to_u8())
+        assert wait_gone(child.pid())?
+    }
+}
 
 priv fn clean_writer(pid: u64) needs { ProcessHost, std.sys.Clock } fails { std.sys.IoError, std.os.Errno } {
     if owner_alive(pid)? { std.sys.Process.kill(pid, SIGKILL)? }
@@ -15,12 +45,14 @@ priv fn check_cutoff(mut child: Child, writer: u64)
     defer clean_writer(writer)?
     assert owner_alive(writer)?
     let start = now_ns()
-    child.begin_stop(Deadline.after(SHORT_STOP_NS))?
+    let limit = Deadline.after(SHORT_STOP_NS)
+    child.begin_stop(limit)?
     child.begin_stop(Deadline.after(TEST_WAIT_NS))?
     assert child.read_stdout_within(TEST_WAIT_NS)? is .Closed
     let elapsed = now_ns() - start
     assert elapsed >= SHORT_STOP_NS && elapsed < SLOW_STOP_NS
-    assert owner_alive(writer)?
+    child.stop_until(limit)?
+    assert wait_gone(child.pid())? && owner_alive(writer)?
 }
 
 @target(os: "windows")
@@ -49,7 +81,7 @@ test "a stop cuts the exit drain short after an ungrouped Windows leader exits" 
 
 @target(os: "linux")
 @timeout(secs: 35)
-test "a stop cuts the exit drain short when a writer left the process group" {
+test "host spec05_a26_b95 a writer outside the process group survives the stop and the drain deadline" {
     provide { ProcessHost, std.sys.SystemEnv, std.sys.Clock.Live } {
         for natural_exit in [true, false] {
             let child = spawn(script_spec(

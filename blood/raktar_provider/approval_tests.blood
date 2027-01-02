@@ -1,6 +1,7 @@
 namespace raktar_provider
 
-test "an exit cancels pending requests and a failed connection expires them" {
+@timeout(secs: 60)
+test "provider spec05_a27_b102 spec05_a28_b109 connection loss expires requests and ends the live tree without close" {
     provide { ProviderHost } {
         for failed in [true, false] {
             let worker = mock_worker()
@@ -19,6 +20,7 @@ test "an exit cancels pending requests and a failed connection expires them" {
             else { assert worker.items[0].status == .Cancelled }
             verify_records(worker.observations)?
         }
+        for close_before_poll in [false, true] { check_broken_connection(close_before_poll)? }
     }
 }
 
@@ -100,6 +102,7 @@ priv fn check_permission_during_close() needs { ProviderHost, std.r#test.Asserts
     agent.close(mut ports)?
     let wire = std.sys.Fs.read_text(log)?
     assert count_lines(wire, "session/close") == 1
+    assert session_trace(log)? == ["initialize", "session/new", "prompt s Hello", "close s", "reply permission-1"]
     check_close_log(wire, 1)?
     assert agent.worker.request_count == 0 && agent.worker.pending.is_empty()
     assert !agent.worker.items.any({ item => item.item_type == .Request })

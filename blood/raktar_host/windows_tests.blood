@@ -52,15 +52,19 @@ test "the Windows job ends descendants when the leader exits" {
 }
 
 @target(os: "windows")
-test "Windows stops the job and all live children" {
+test "host spec05_a26_b96 spec05_a28_b109 Windows forces the live job to end without a grace period" {
     provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
         let child = spawn(script_spec("", "${START_DESCENDANT}$$p.WaitForExit()"))?
         defer child.dispose()?
         assert child.win.job != 0
         let descendant = descendant_pid(mut child)?
         assert owner_alive(descendant)?
-        child.stop_until(Deadline.after(5_000_000_000))?
-        assert child.stdin_closed()
+        let limit = Deadline.after(STOP_NS)
+        assert !child.stdin_closed() && child.try_wait()?.is_none()
+        child.begin_stop(limit)?
+        assert child.stdin_closed() && child.group_done && child.force.is_none()
+        child.stop_until(limit)?
+        assert child.try_wait()? == .Some(.Code(WIN_KILLED))
         assert wait_gone(child.pid())? && wait_gone(descendant)?
     }
 }

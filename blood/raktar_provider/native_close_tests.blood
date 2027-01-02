@@ -1,0 +1,111 @@
+namespace raktar_provider
+
+priv const SESSION_CLOSE_MS: u64 = 10_000
+priv const CLOSE_READ: str = "close-read"
+
+@derive(Copy, Eq)
+priv enum CloseReply { Success, Error, Silent }
+
+priv fn close_reply_script(reply: CloseReply) -> str {
+    let result = match reply {
+        .Success => r#""result":{}"#,
+        .Error => r#""error":{"code":-32000,"message":"Close refused"}"#,
+        .Silent => r#""silent":true"#,
+    }
+    """
+    {"calls":{"session/close":{"messages":[{"stderr":"$CLOSE_READ"}],$result}}}
+    """
+}
+
+priv fn send_live_close(mut agent: Agent, mut ports: TestPorts) -> u64
+    needs { ProviderHost, std.r#test.Asserts } fails { ProviderError, NotFound, std.sys.IoError, Malformed }
+{
+    let earliest = Time.now().ms + SESSION_CLOSE_MS
+    agent_begin_close(mut agent)?
+    assert agent.worker.waiting.is_some() && worker_has_outbound(agent.worker)
+    assert !agent.children[0].stdin_closed()
+    let limit = raktar_host.Deadline.after(EXCHANGE_NS)
+    while worker_has_outbound(agent.worker) {
+        if limit.is_expired() { fail ProviderError.Timeout }
+        let _ = agent_close_step(mut agent, 0, mut ports)?
+    }
+    let latest = Time.now().ms + SESSION_CLOSE_MS
+    // No further read can consume the reply until the test has checked the pipe.
+    expect_peer_marker(mut agent, CLOSE_READ)?
+    let .Some(deadline) = agent.worker.deadline else { fail NotFound {} }
+    assert earliest <= deadline && deadline <= latest
+    assert agent.worker.connected && agent.worker.waiting.is_some() && !agent.children[0].stdin_closed()
+    deadline
+}
+
+priv fn check_live_close(reply: CloseReply) needs { ProviderHost, std.r#test.Asserts }
+    fails { NotFound, Malformed, std.sys.IoError, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("wire")?
+    let provider = scripted_peer(close_reply_script(reply), dir.path(), log)?
+    let ports = TestPorts {}
+    let agent = Agent.new("close", "thread", .None)
+    defer agent.dispose(mut ports)?
+    agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+    finish_turn(mut agent, mut ports)?
+    let .Some(pid) = agent.pid() else { fail NotFound {} }
+    assert agent.worker.caps.session.close && agent.worker.outcome() == .Some(.Completed)
+    let received = agent.received
+    let deadline = send_live_close(mut agent, mut ports)?
+    let expected: Vec<str> = ["initialize", "session/new", "prompt s Hello", "close s"]
+    assert session_trace(log)? == expected
+    if reply == .Silent {
+        worker_tick(mut agent.worker, at(deadline - 1), mut ports)?
+        assert agent.worker.connected && agent.worker.waiting.is_some()
+        assert !agent.children[0].stdin_closed() && raktar_host.owner_alive(pid)?
+        provide { AfterPeerWait(SESSION_CLOSE_MS) } {
+            let _ = agent_close_step(mut agent, 0, mut ports)?
+        }
+        assert agent.received == received
+    } else {
+        let limit = raktar_host.Deadline.after(EXCHANGE_NS)
+        while agent.worker.connected {
+            if limit.is_expired() { fail ProviderError.Timeout }
+            let _ = agent_close_step(mut agent, READ_NS, mut ports)?
+        }
+        assert agent.received == received + 1
+    }
+    assert !agent.worker.connected && !agent.children[0].stdin_closed()
+    agent.close(mut ports)?
+    assert agent.pid().is_none() && !raktar_host.owner_alive(pid)?
+    assert agent.worker.record.status == .Stopped && agent.worker.record.last_error.is_none()
+    assert agent.worker.outcome() == .Some(.Completed) && session_trace(log)? == expected
+}
+
+priv fn check_ended_peer() needs { ProviderHost, std.r#test.Asserts }
+    fails { NotFound, Malformed, std.sys.IoError, ProviderError, std.json.Bad, raktar_host.HostError,
+        raktar_provider_acp.ProtocolError }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("wire")?
+    let provider = fixture_provider("final-reply")?
+    provider.config.arguments.push("--log")
+    provider.config.arguments.push(log.clone())
+    let ports = TestPorts {}
+    let agent = Agent.new("ended", "thread", .None)
+    defer agent.dispose(mut ports)?
+    agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+    finish_turn(mut agent, mut ports)?
+    let .Some(pid) = agent.pid() else { fail NotFound {} }
+    assert agent.children[0].wait_until(raktar_host.Deadline.after(EXCHANGE_NS))? is .Code(0)
+    assert !raktar_host.owner_alive(pid)? && agent.worker.outcome() == .Some(.Completed)
+    // Only the exit observed by the host can suppress close here.
+    assert agent.worker.connected && agent.worker.opened && agent.worker.caps.session.close
+    assert !agent.write_failed && !agent.worker.restart_pending && !worker_has_outbound(agent.worker)
+    let before = agent.worker.ids
+    agent_begin_close(mut agent)?
+    assert !agent.worker.connected && agent.worker.waiting.is_none() && !worker_has_outbound(agent.worker)
+    agent.close(mut ports)?
+    let after = agent.worker.ids
+    assert before.next()? == after.next()?
+    assert agent.pid().is_none() && agent.worker.record.status == .Stopped
+    assert session_trace(log)? == ["initialize", "session/new", "prompt s Hello"]
+}

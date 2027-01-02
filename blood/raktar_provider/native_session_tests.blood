@@ -11,6 +11,7 @@ priv fn session_call(frame: std.json.DocNode) -> str needs { std.r#test.Asserts 
     let params = case_field(frame, "params")?
     let id = case_text(params, "sessionId")?
     if method == "session/load" { return "load $id" }
+    if method == "session/cancel" { return "cancel $id" }
     if method == "session/close" { return "close $id" }
     if method == "session/prompt" {
         let prompt = case_field(params, "prompt")?

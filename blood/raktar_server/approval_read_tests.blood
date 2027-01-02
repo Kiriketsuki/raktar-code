@@ -1,0 +1,123 @@
+namespace raktar_server
+
+priv const BLOCKED_FILE: str = "Preview that has already reached the verified read."
+priv const READING_PID: str = "reading.pid"
+priv const QUERY_HOME: str = "RAKTAR_TEST_QUERY_HOME"
+priv const READ_HOLD_NS: u64 = 15_000_000_000
+
+priv fn hold_read(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let path = std.path.join(home, READING_PID)
+    let pid = std.sys.Process.pid().to_u64()
+    std.sys.write_text(path, "$pid")?
+    raktar_host.sleep_ns(READ_HOLD_NS)
+}
+
+// Delay the actual file call after inspection and verification of the handle.
+priv layer HoldPreview(home: str): std.sys.Fs needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if at == 0 && len == BLOCKED_FILE.len() && std.sys.Fs.exists(std.path.join(home, "pause-preview"))? {
+            hold_read(home)?
+        }
+        std.sys.Fs.read_at(fd, at, len, mut into)?
+    }
+    ..
+}
+
+// Keep the real Git pipe, process group and wait. Only the program that answers rev-parse changes.
+priv layer HoldQuery(home: str, selector: str): raktar_git.GitProcess
+    needs { raktar_host.ProcessHost, std.sys.Env, std.sys.Clock } {
+    fn launch(move spec: raktar_host.SpawnSpec) -> raktar_host.Child
+        fails { raktar_host.HostError, std.sys.IoError } {
+        assert spec.arguments.contains("rev-parse") && spec.arguments.contains("--show-toplevel")
+        spec.program = std.sys.Process.self_path()?
+        spec.arguments = [selector.clone()]
+        spec.environment.push(raktar_host.Variable { name: QUERY_HOME, value: home.clone() })
+        raktar_host.spawn(spec)?
+    }
+}
+
+priv fn serve_held_read(home: str) needs { ServerHost, AddressLookup, raktar_runtime.Control }
+    fails { raktar_runtime.Failure, std.sys.IoError } {
+    if std.sys.Env.var(QUERY_HOME) is .Some(path) { return hold_read(path)? }
+    let .Some(selector) = std.sys.Env.arg(0) else { fail std.sys.io(.Invalid, "native test selector") }
+    let report = provide { HoldPreview(home), HoldQuery(home, selector), ReportExpiry } { run(options(home))? }
+    assert report.cause == .StopRequest && !report.forced
+}
+
+priv fn read_http(c: ApprovalCase, token: str, preview: bool) -> http.Socket
+    needs { Integration } fails { std.sys.IoError, raktar_wire.ErrorPayload } {
+    let path = if preview { "/v1/files/content" } else { "/v1/repository/state" }
+    let name = if preview { "file-content-read" } else { "repository-state-read" }
+    let folder = std.json.encode(c.home)
+    let extra = if preview { r#","file_path":"pause-preview""# } else { "" }
+    let data = body(name, "{\"folder\":$folder$extra}")?
+    let head = "POST $path HTTP/1.1\r\nHost: 127.0.0.1:${c.port}\r\nConnection: close\r\n"
+    head.push("Authorization: Bearer $token\r\nContent-Type: application/json\r\nContent-Length: ${data.len()}\r\n\r\n$data")
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(c.port), .None)?
+    let socket = http.Socket.from_fd(move fd)?
+    errdefer socket.close()
+    socket.write_all(head, until())?
+    move socket
+}
+
+priv fn reading_pid(c: ApprovalCase) -> u64 needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(c.home, READING_PID)
+    let until = raktar_host.Deadline.after(START_NS)
+    while !until.is_expired() {
+        if (try std.sys.Fs.read_text(path)) is .Ok(text) && (try std.num.parse_u64(text)) is .Ok(pid) { return pid }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    fail std.sys.io(.TimedOut, "pending HTTP read")
+}
+
+priv fn stop_read(preview: bool) needs { Integration }
+    fails { std.sys.IoError, std.sys.Nonzero, std.os.Errno, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError,
+        raktar_crypto.StartupError, raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let c = approval_case(dir.path())?
+    isolate_peer(mut c)?
+    let server = launch_delayed(c)?
+    defer server.dispose()?
+    let (token, before) = open_pair(c)?
+    let agent = active_peer(c, .Some(server.pid()))?
+    if preview { std.sys.write_text(std.path.join(c.home, "pause-preview"), BLOCKED_FILE)? }
+    let socket = read_http(c, token, preview)?
+    defer socket.close()
+    let reader = reading_pid(c)?
+    assert raktar_host.owner_alive(reader)? && raktar_host.owner_alive(agent)?
+    if !preview { assert reader != server.pid() && reader != agent }
+    assert peer_results(c.log)?.replies == 0
+    let start = raktar_host.now_ns()
+    send_line(mut server, r#"{"kind":"stop_request"}"#)?
+    let status = server.wait_until(raktar_host.Deadline.from_start(start, PARENT_WAIT_NS))?
+    let elapsed = raktar_host.now_ns() - start
+    let live = raktar_host.owner_alive(reader)?
+    if live { std.sys.Process.kill(reader, CRASH_SIGNAL)? }
+    let owner = std.sys.Fs.exists(std.path.join(c.home, "owner.json"))?
+    let seen = peer_results(c.log)?
+    assert !raktar_host.owner_alive(agent)?
+    assert seen.first_cancelled == 1 && seen.cancelled == 1 && seen.replies == APPROVAL_COUNT
+    check_access_stop(c, token, before)?
+    let name = if preview { "pending-preview" } else { "pending-git" }
+    let .Code(code) = status else { fail invalid() }
+    stop_report(name, "elapsed_ns=$elapsed exit=$code reader_alive=$live owner_present=$owner cancelled=2 agent=gone")?
+    assert code == 0 && elapsed < STOP_LIMIT_NS && !live && !owner
+}
+
+@timeout(secs: 120)
+test "01 B34 05 B214 an outstanding HTTP preview ends with the server before five seconds" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_held_read(home)? }
+        else { stop_read(true)? }
+    }
+}
+
+@timeout(secs: 120)
+test "01 B34 05 B214 an outstanding HTTP Git query leaves no process after stop" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_held_read(home)? }
+        else { stop_read(false)? }
+    }
+}

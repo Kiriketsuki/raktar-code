@@ -38,7 +38,7 @@ priv fn approval_snapshot(port: u16, token: str, thread: str = "thread") -> Appr
     std.json.decode<ApprovalSnapshot>(receive(mut socket, .Snapshot, "thread", "saved")?)?
 }
 
-priv fn wait_for_approvals(port: u16, token: str) needs { ClientHost }
+priv fn wait_for_approvals(port: u16, token: str, queue_next: bool = true) needs { ClientHost }
     fails { std.Malformed, std.json.Bad, raktar_messages.CodecError, http.WsConnError,
         raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let socket = open_socket(port, pass_for(port, token)?)?
@@ -57,6 +57,7 @@ priv fn wait_for_approvals(port: u16, token: str) needs { ClientHost }
             opened += 1
         }
     }
+    if !queue_next { return }
     let queue = r#"{"thread_id":"thread","message_id":"next","text":"Later","delivery":"queue"}"#
     let _ = command(port, token, "send-message", queue, "queue")?
 }
@@ -106,19 +107,20 @@ priv fn check_recovered_work(before: ApprovalView, after: ApprovalView) {
     assert notices[0].body.text.is_some() && notices[0].item_id == after.items[after.items.len() - 1].item_id
 }
 
-// Only expiry belongs to the same recovery commit as the interrupted turn.
-priv fn check_approval_commands(after: ApprovalView, commands: Map<str, str>, recovery: Option<str>, answer: Option<str>) {
-    assert recovery.is_some()
+// An agent exit ends the unanswered requests in the turn commit. Recovery expires them in its own commit.
+priv fn check_approval_commands(after: ApprovalView, commands: Map<str, str>, ended: Option<str>, answer: Option<str>,
+    recovery: bool) {
+    assert ended.is_some()
     let cancellation: Option<str> = .None
     for request in after.requests {
         let command = commands.lookup_str(request.request_id)
         assert command.is_some()
         match request.status {
             .Pending => assert false,
-            .Resolved => assert command == answer && command != recovery,
-            .Expired => assert command == recovery && command != answer,
+            .Resolved => assert command == answer && command != ended,
+            .Expired => assert recovery && command == ended && command != answer,
             .Cancelled => {
-                assert command != recovery && command != answer
+                assert (command != ended) == recovery && command != answer
                 if cancellation.is_none() { cancellation = command.clone() }
                 assert command == cancellation
             },
@@ -126,7 +128,8 @@ priv fn check_approval_commands(after: ApprovalView, commands: Map<str, str>, re
     }
 }
 
-priv fn check_approval_replay(port: u16, token: str, cursor: u64, after: ApprovalView, answer: Option<str> = .None)
+priv fn check_approval_replay(port: u16, token: str, cursor: u64, after: ApprovalView, answer: Option<str> = .None,
+    terminal: raktar_messages.TurnStatus = .Cancelled)
     needs { ClientHost } fails { std.Malformed, std.json.Bad, raktar_messages.CodecError, http.WsConnError,
         raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let socket = open_socket(port, pass_for(port, token)?)?
@@ -137,7 +140,7 @@ priv fn check_approval_replay(port: u16, token: str, cursor: u64, after: Approva
     let cards = Set.new<str>()
     let ids = Set.new<str>()
     let last = cursor
-    let recovery: Option<str> = .None
+    let ended: Option<str> = .None
     loop {
         let frame = next_frame(mut socket)?
         assert frame.name == "thread" && frame.id == .Some("replay")
@@ -166,14 +169,14 @@ priv fn check_approval_replay(port: u16, token: str, cursor: u64, after: Approva
                 assert event.run_id == row.run_id && commands.lookup_str(id) == event.command_id
             },
             .TurnChanged(turn) => {
-                assert turn.status == .Cancelled && recovery.is_none() && event.command_id.is_some()
-                recovery = event.command_id.clone()
+                assert turn.status == terminal && ended.is_none() && event.command_id.is_some()
+                ended = event.command_id.clone()
             },
             _ => (),
         }
     }
     assert commands.len() == APPROVAL_COUNT && cards.len() == APPROVAL_COUNT
-    check_approval_commands(after, commands, recovery, answer)
+    check_approval_commands(after, commands, ended, answer, terminal == .Cancelled)
 }
 
 priv fn restart_with_approvals(orderly: bool) needs { Integration }

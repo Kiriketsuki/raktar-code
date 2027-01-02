@@ -1,0 +1,245 @@
+namespace raktar_server
+
+priv const CHECK_CONFLICT: str = r#"{"stage":"check_conflict"}"#
+
+priv struct CheckGate {
+    block: bool = false,
+    waiting: bool = false,
+    release: bool = false,
+}
+
+// Keep the listener in its last poll until the backend takes the worker back.
+priv layer HoldListener(move gate: std.sync.Shared<std.sync.Mutex<CheckGate>>): std.sys.Poll
+    needs { std.sys.Poll, std.sys.Clock } {
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>)
+        -> u64 fails { std.sys.IoError } {
+        let count = std.sys.Poll.wait(mut p, mut out, timeout_ns)?
+        if timeout_ns != .Some(POLL_NS) || !gate.with_mutex({ state => state.block }) { return count }
+        gate.with_mutex { state => state.waiting = true }
+        let end = raktar_host.Deadline.after(START_NS)
+        while !gate.with_mutex({ state => state.release }) && !end.is_expired() { raktar_host.sleep_ns(POLL_NS) }
+        assert !end.is_expired()
+        count
+    }
+    ..
+}
+
+priv fn hold_check_error(gate: std.sync.Shared<std.sync.Mutex<CheckGate>>, transfer: bool)
+    needs { std.sys.Clock, std.sys.Stdio } {
+    if !transfer {
+        gate.with_mutex { state => state.block = true }
+        let end = raktar_host.Deadline.after(START_NS)
+        while !gate.with_mutex({ state => state.waiting }) && !end.is_expired() { raktar_host.sleep_ns(POLL_NS) }
+        assert !end.is_expired()
+    }
+    signal_stage(CHECK_CONFLICT)
+}
+
+priv fn await_transfer(home: str) needs { std.sys.Fs, std.sys.Clock } fails { raktar_runtime.Failure } {
+    let end = raktar_host.Deadline.after(CHECK_EXIT_NS)
+    let path = std.path.join(home, "peer.jsonl")
+    while !end.is_expired() {
+        let .Ok(seen) = try peer_results(path) else { fail raktar_runtime.Failure.Shutdown }
+        if seen.replies == APPROVAL_COUNT { return }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    fail raktar_runtime.Failure.Shutdown
+}
+
+// Make the real store reject a check that reuses the answer ID with a different target.
+priv layer RejectCheck(move home: str, transfer: bool, move gate: std.sync.Shared<std.sync.Mutex<CheckGate>>):
+    raktar_runtime.Server needs { raktar_runtime.Server, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let armed: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let held: std.sync.Mutex<Option<raktar_runtime.StoreReply>> = std.sync.Mutex.new(Option.None)
+
+    fn request() -> Option<raktar_runtime.StoreRequest> {
+        let next = raktar_runtime.Server.request()
+        if armed.load(.Acquire) && next is .Some(request) && request.value is .Commit(batch) &&
+            batch.command.command_name == "provider_check_result" {
+            let conflict = batch.clone()
+            conflict.command.command_id = "locked"
+            return .Some(raktar_runtime.StoreRequest { value: .Commit(move conflict) })
+        }
+        next
+    }
+
+    fn reply(move response: raktar_runtime.StoreReply) {
+        if response.result is .Ok(.Outcome(saved)) && saved.record.command_id == "locked" {
+            wait_for_parent(home, "choice", CHOICE_COMMITTED)
+            armed.store(true, .Release)
+        }
+        if armed.load(.Acquire) && response.result is .Err(.Conflict) {
+            held.with { slot => slot = .Some(response.clone()) }
+            hold_check_error(gate, transfer)
+            return
+        }
+        raktar_runtime.Server.reply(move response)
+    }
+
+    fn stop(cause: raktar_runtime.StopCause, limits: raktar_host.Shutdown) fails { raktar_runtime.Failure } {
+        raktar_runtime.Server.stop(cause, limits)?
+        let .Some(reply) = held.with({ slot => slot.take() }) else { fail raktar_runtime.Failure.Shutdown }
+        if transfer { await_transfer(home)? }
+        raktar_runtime.Server.reply(move reply)
+    }
+
+    fn drain(limits: raktar_host.Shutdown) fails { raktar_runtime.Failure } {
+        gate.with_mutex { state => state.release = true }
+        raktar_runtime.Server.drain(limits)?
+    }
+    ..
+}
+
+priv fn serve_rejection(home: str, transfer: bool) needs { ServerHost, AddressLookup, raktar_runtime.Control }
+    fails { raktar_runtime.Failure } {
+    let gate = std.sync.Shared.new_mutex(CheckGate {})
+    defer gate.release_mutex()
+    let stage = provide { HoldListener(gate.share()) } { starter(host_facts(VERSION))? }
+    let result = provide { Environment(move stage) } {
+        provide { RejectCheck(home.clone(), transfer, gate.share()), ReportExpiry } {
+            try raktar_runtime.run(options(home), ActionCheck {})
+        }
+    }
+    let .Err(problem) = result else { fail raktar_runtime.Failure.Shutdown }
+    assert problem is .Shutdown
+    std.sys.Process.exit(problem.exit_code())
+}
+
+priv fn reject_after_choice(c: ApprovalCase, mut child: raktar_host.Child, token: str, before: ApprovalView,
+    agent: u64, decision: raktar_messages.ApprovalDecision) -> str needs { Integration }
+    fails { std.sys.IoError, std.sys.Nonzero, std.os.Errno, std.Malformed, std.Overflow, raktar_host.HostError,
+        raktar_messages.CodecError, raktar_wire.ErrorPayload } {
+    start_slow_check(c, token)?
+    let active = if std.os.target() is .Windows { windows_peers(c)? } else { server_children(child.pid())? }
+    let probe = [pid for pid in active if pid != agent]
+    assert probe.len() == 1 && active.contains(agent)
+    let .Some(i) = before.requests.find_index({ row => row.request_id.ends_with(":request:1") }) else { fail invalid() }
+    let id = before.requests[i].request_id.clone()
+    let input = client_command("locked", .AnswerRequest { thread_id: "thread", request_id: id.clone(), decision })?
+    queued_post(c, token, "answer-approval-request", input, "locked")?
+    assert child.read_control_within(START_NS)? is .Message(choice) && choice == CHOICE_COMMITTED
+    // The next check poll sees EOF before the backend can claim the saved answer.
+    std.sys.Process.kill(probe[0], CRASH_SIGNAL)?
+    raktar_host.sleep_ns(HOLD_CLOSE_NS)
+    std.sys.write_text(std.path.join(c.home, "choice"), "release")?
+    assert child.read_control_within(START_NS)? is .Message(write) && write == CHECK_CONFLICT
+    assert !raktar_host.owner_alive(probe[0])? && raktar_host.owner_alive(agent)?
+    assert peer_results(c.log)?.replies == 0
+    id
+}
+
+priv fn check_rejected_save(transfer: bool) needs { Integration }
+    fails { std.sys.IoError, std.sys.Nonzero, std.os.Errno, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError,
+        raktar_crypto.StartupError, raktar_transport.ListenError, raktar_messages.CodecError,
+        http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let c = approval_case(dir.path())?
+    isolate_peer(mut c)?
+    let child = launch_delayed(c)?
+    defer child.dispose()?
+    let (token, before) = open_pair(c)?
+    let agent = active_peer(c, .Some(child.pid()))?
+    let decision = if transfer { raktar_messages.ApprovalDecision.Decline } else { raktar_messages.ApprovalDecision.Approve }
+    let request_id = reject_after_choice(c, mut child, token, before.projection, agent, decision)?
+    let start = raktar_host.now_ns()
+    send_line(mut child, r#"{"kind":"stop_request"}"#)?
+    let status = child.wait_until(raktar_host.Deadline.from_start(start, PARENT_WAIT_NS))?
+    let elapsed = raktar_host.now_ns() - start
+    assert status is .Code(1) && elapsed < STOP_LIMIT_NS && !raktar_host.owner_alive(agent)?
+    let _ = child.drain_stderr()?
+    let lines = child.take_stderr()
+    assert lines.any({ line => (line.bytes.to_str() ?? "").contains("could not save the provider check") })
+    assert !std.sys.Fs.exists(std.path.join(c.home, "owner.json"))?
+    let seen = peer_results(c.log)?
+    let next = test_port()?
+    let restarted = launch_server(c.home, next, false)?
+    defer restarted.dispose()?
+    let after = approval_snapshot(next, token)?
+    check_choice(Choice { token, before, request_id }, after.projection, decision, .Expired)
+    check_approval_replay(next, token, before.cursor, after.projection, .Some("locked"))?
+    stop_child(mut restarted, c.home)?
+    let name = if transfer { "check-listener" } else { "check-backend" }
+    let answer = "selected=${seen.selected} declined=${seen.declined} first_cancelled=${seen.first_cancelled}"
+    let other = "second_cancelled=${seen.cancelled} replies=${seen.replies}"
+    stop_report(name, "elapsed_ns=$elapsed exit=1 result=conflict $answer $other saved=${std.Name.name(decision)} expired=1 agent=gone")?
+    assert seen.first_replies == 1 && seen.first_cancelled == 0 && seen.cancelled == 1 && seen.replies == APPROVAL_COUNT
+    if transfer { assert seen.declined == 1 } else { assert seen.selected == 1 }
+}
+
+@timeout(secs: 120)
+test "05 B38 a returned check error preserves the confirmed choice when the backend recovers the worker" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_rejection(home, false)? }
+        else { check_rejected_save(false)? }
+    }
+}
+
+@timeout(secs: 120)
+test "05 B38 a returned check error preserves the confirmed decline after the listener takes the worker" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_rejection(home, true)? }
+        else { check_rejected_save(true)? }
+    }
+}
+
+// Let the writer publish the new generation, then lose the answer acknowledgement.
+priv layer DropConfirmation: raktar_runtime.Server needs { raktar_runtime.Server, std.sys.Stdio } {
+    fn reply(move response: raktar_runtime.StoreReply) {
+        if response.result is .Ok(.Outcome(saved)) && saved.record.command_id == "locked" {
+            signal_stage(CHOICE_COMMITTED)
+            return
+        }
+        raktar_runtime.Server.reply(move response)
+    }
+    ..
+}
+
+priv fn serve_missing_confirmation(home: str) needs { ServerHost, AddressLookup, raktar_runtime.Control }
+    fails { raktar_runtime.Failure } {
+    let stage = starter(host_facts(VERSION))?
+    let result = provide { Environment(move stage) } {
+        provide { DropConfirmation, ReportExpiry } { try raktar_runtime.run(options(home), ActionCheck {}) }
+    }
+    let .Err(problem) = result else { fail raktar_runtime.Failure.Shutdown }
+    assert problem is .Shutdown
+    std.sys.Process.exit(problem.exit_code())
+}
+
+@timeout(secs: 120)
+test "05 B38 a published answer without a save result sends no reply and survives restart" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { return serve_missing_confirmation(home)? }
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let c = approval_case(dir.path())?
+        isolate_peer(mut c)?
+        let child = launch_delayed(c)?
+        defer child.dispose()?
+        let (token, before) = open_pair(c)?
+        let agent = active_peer(c, .Some(child.pid()))?
+        let .Some(first) = before.projection.requests.find({ row => row.request_id.ends_with(":request:1") }) else {
+            fail invalid()
+        }
+        block_write(c, token, .Answer, before.projection)?
+        assert child.read_control_within(START_NS)? is .Message(line) && line == CHOICE_COMMITTED
+        assert peer_results(c.log)?.replies == 0 && raktar_host.owner_alive(agent)?
+        let start = raktar_host.now_ns()
+        send_line(mut child, r#"{"kind":"stop_request"}"#)?
+        let status = child.wait_until(raktar_host.Deadline.from_start(start, PARENT_WAIT_NS))?
+        let elapsed = raktar_host.now_ns() - start
+        assert status is .Code(1) && saw_store_failure(mut child)? && elapsed < STOP_LIMIT_NS
+        assert !raktar_host.owner_alive(agent)? && !std.sys.Fs.exists(std.path.join(c.home, "owner.json"))?
+        let next = test_port()?
+        let restarted = launch_server(c.home, next, false)?
+        defer restarted.dispose()?
+        let after = approval_snapshot(next, token)?
+        let choice = Choice { token, before, request_id: first.request_id.clone() }
+        check_choice(choice, after.projection, .Approve, .Expired)
+        check_approval_replay(next, token, before.cursor, after.projection, .Some("locked"))?
+        stop_child(mut restarted, c.home)?
+        let seen = peer_results(c.log)?
+        stop_report("lost-confirmation", "elapsed_ns=$elapsed exit=1 replies=${seen.replies} saved=Approve expired=1 agent=gone")?
+        assert seen.replies == 0
+    }
+}

@@ -144,6 +144,21 @@ priv fn patch_payload(diff: raktar_git.FileDiff) -> str {
     data.finish()
 }
 
+pub shareable service ReadCommand {
+    fn prepare(move spec: raktar_host.SpawnSpec) -> raktar_host.SpawnSpec;
+}
+
+pub layer ReadCommand.Live: ReadCommand {
+    fn prepare(move spec: raktar_host.SpawnSpec) -> raktar_host.SpawnSpec { move spec }
+}
+
+priv layer ReadQuery: raktar_git.GitProcess needs { ReadCommand, raktar_host.ProcessHost, std.sys.Env, std.sys.Clock } {
+    fn launch(move spec: raktar_host.SpawnSpec) -> raktar_host.Child
+        fails { raktar_host.HostError, std.sys.IoError } {
+        raktar_host.spawn(ReadCommand.prepare(move spec))?
+    }
+}
+
 priv fn execute_read(plan: ReadPlan) -> str needs { Workers, raktar_git.GitHost }
     fails { raktar_wire.ErrorPayload } {
     let workspace = raktar_git.Workspace {
@@ -172,8 +187,10 @@ priv fn configured_read(plan: ReadPlan) -> Reply needs { Workers, std.sys.Env, r
             .Err(error) => preview_failure(plan, error),
         }
     }
-    match try execute_read(plan) {
-        .Ok(data) => success(plan.name, plan.id, move data),
-        .Err(error) => failure(plan.name, plan.id, error),
+    provide { ReadQuery } {
+        match try execute_read(plan) {
+            .Ok(data) => success(plan.name, plan.id, move data),
+            .Err(error) => failure(plan.name, plan.id, error),
+        }
     }
 }

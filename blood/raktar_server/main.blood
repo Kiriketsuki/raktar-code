@@ -6,7 +6,7 @@ priv const CLEANUP_RESERVE_NS: u64 = 750_000_000
 
 pub bundle Workers = {
     raktar_crypto.Crypto,
-    raktar_engine.LiveStorage, raktar_host.ProcessHost, std.sys.Net.Live, raktar_git.WorkerQueries,
+    raktar_engine.LiveStorage, raktar_host.ProcessHost, std.sys.Net.Live, ReadCommand.Live,
     raktar_transport.Tls, std.sys.Poll.Live, raktar_transport.SocketNames, std.sys.SystemStdio,
     std.sys.Random.Live, std.sys.Clock.Live, std.Log.Null,
 }
@@ -14,7 +14,7 @@ pub bundle Workers = {
 pub bundle ServerHost = {
     raktar_crypto.Crypto,
     raktar_runtime.RuntimeHost, raktar_host.NativeIO, std.sys.SystemEnv, std.sys.Net.Live,
-    raktar_transport.Tls, std.sys.Poll.Live, raktar_transport.SocketNames, raktar_git.WorkerQueries, std.Log.Null,
+    raktar_transport.Tls, std.sys.Poll.Live, raktar_transport.SocketNames, ReadCommand.Live, std.Log.Null,
 }
 
 @derive(Copy)

@@ -24,15 +24,13 @@ priv layer HoldPreview(home: str): std.sys.Fs needs { std.sys.Fs, std.sys.Proces
 }
 
 // Keep the real Git pipe, process group and wait. Only the program that answers rev-parse changes.
-priv layer HoldQuery(home: str, selector: str): raktar_git.GitProcess
-    needs { raktar_host.ProcessHost, std.sys.Env, std.sys.Clock } {
-    fn launch(move spec: raktar_host.SpawnSpec) -> raktar_host.Child
-        fails { raktar_host.HostError, std.sys.IoError } {
+priv layer HoldQuery(home: str, selector: str, program: str): ReadCommand {
+    fn prepare(move spec: raktar_host.SpawnSpec) -> raktar_host.SpawnSpec {
         assert spec.arguments.contains("rev-parse") && spec.arguments.contains("--show-toplevel")
-        spec.program = std.sys.Process.self_path()?
+        spec.program = program.clone()
         spec.arguments = [selector.clone()]
         spec.environment.push(raktar_host.Variable { name: QUERY_HOME, value: home.clone() })
-        raktar_host.spawn(spec)?
+        move spec
     }
 }
 
@@ -40,7 +38,8 @@ priv fn serve_held_read(home: str) needs { ServerHost, AddressLookup, raktar_run
     fails { raktar_runtime.Failure, std.sys.IoError } {
     if std.sys.Env.var(QUERY_HOME) is .Some(path) { return hold_read(path)? }
     let .Some(selector) = std.sys.Env.arg(0) else { fail std.sys.io(.Invalid, "native test selector") }
-    let report = provide { HoldPreview(home), HoldQuery(home, selector), ReportExpiry } { run(options(home))? }
+    let program = std.sys.Process.self_path()?
+    let report = provide { HoldPreview(home), HoldQuery(home, selector, program), ReportExpiry } { run(options(home))? }
     assert report.cause == .StopRequest && !report.forced
 }
 

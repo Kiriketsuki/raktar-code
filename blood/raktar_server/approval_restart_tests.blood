@@ -154,47 +154,51 @@ priv fn check_approval_replay(port: u16, token: str, cursor: u64, after: Approva
 }
 
 priv fn restart_with_approvals(orderly: bool) needs { Integration }
-    fails { std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad, raktar_host.HostError, raktar_crypto.StartupError,
-        raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError, raktar_wire.ErrorPayload,
-        raktar_transport.ClientError } {
+    fails { std.sys.IoError, std.sys.Nonzero, std.os.Errno, std.Malformed, std.Overflow, std.json.Bad,
+        raktar_host.HostError, raktar_crypto.StartupError, raktar_transport.ListenError, raktar_messages.CodecError,
+        http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let dir = std.test.TempDir.new()?
     defer dir.close()?
-    let port = test_port()?
-    let child = launch_server(dir.path(), port)?
+    let c = approval_case(dir.path())?
+    isolate_peer(mut c)?
+    let child = launch_server(c.home, c.port)?
     defer child.dispose()?
-    let token = desktop(port)?
-    let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
-    let script = std.path.join(dir.path(), "approvals.json")
-    std.sys.write_text(script, approval_script())?
-    register_project(port, token, dir.path())?
-    configure_peer(port, token, peer, ["--script", script.clone()])?
-    create_dialog(port, token)?
-    wait_for_approvals(port, token)?
-    let before = approval_snapshot(port, token)?
+    let (token, before) = open_pair(c)?
+    let pid = active_peer(c, .Some(child.pid()))?
     assert before.projection.requests.len() == APPROVAL_COUNT && before.projection.thread.pending_request.is_some()
     assert before.projection.runs.len() == 2 && before.projection.runs[0].status == .Running
     assert before.projection.runs[1].status == .Queued && !before.projection.runs[1].on_hold
     let start = raktar_host.now_ns()
+    let limit = raktar_host.Shutdown.at(start)
     if orderly {
-        stop_child(mut child, dir.path())?
+        send_line(mut child, r#"{"kind":"stop_request"}"#)?
+        wait_stopped(mut child, c.home, limit)?
     } else {
         std.sys.Process.kill(child.pid(), CRASH_SIGNAL)?
-        assert !(child.wait_until(raktar_host.Shutdown.start().end)? is .Code(0))
+        assert !(child.wait_until(limit.end)? is .Code(0))
     }
+    assert wait_for_exit(pid, limit.end)?
     let elapsed = raktar_host.now_ns() - start
     assert elapsed < STOP_LIMIT_NS
+    let peer = peer_results(c.log)?
+    if orderly {
+        assert peer.first_cancelled == 1 && peer.cancelled == 1 && peer.replies == APPROVAL_COUNT
+    } else {
+        assert peer.replies == 0 && !peer.closed
+    }
     let next = test_port()?
-    let restarted = launch_server(dir.path(), next, false)?
+    let restarted = launch_server(c.home, next, false)?
     defer restarted.dispose()?
     let expected: raktar_messages.RequestStatus = if orderly { .Cancelled } else { .Expired }
     let after = approval_snapshot(next, token)?
     check_recovered_work(before.projection, after.projection)
     check_approval_rows(before.projection, after.projection, expected)
     check_approval_replay(next, token, before.cursor, after.projection)?
-    stop_child(mut restarted, dir.path())?
+    stop_child(mut restarted, c.home)?
     let name = if orderly { "orderly" } else { "crash" }
-    stop_report(name, "elapsed_ns=$elapsed requests=$APPROVAL_COUNT status=${std.Name.name(expected)}")?
-    std.sys.Stdio.eprintln("Restart confirmed $APPROVAL_COUNT ${std.Name.name(expected)} requests and a held queue.")
+    let status = std.Name.name(expected)
+    stop_report(name, "elapsed_ns=$elapsed requests=$APPROVAL_COUNT status=$status replies=${peer.replies} agent=gone")?
+    std.sys.Stdio.eprintln("Restart confirmed $APPROVAL_COUNT $status requests and a held queue.")
 }
 
 @timeout(secs: 120)
@@ -213,12 +217,19 @@ test "05 B41 and 12 E9 a crash preserves the saved decline and expires only the 
         let dir = std.test.TempDir.new()?
         defer dir.close()?
         let c = approval_case(dir.path())?
+        isolate_peer(mut c)?
         let child = launch_server(c.home, c.port)?
         defer child.dispose()?
         let (token, before) = open_pair(c)?
         let request_id = decline_first(c, token, before.projection)?
+        let pid = active_peer(c, .Some(child.pid()))?
+        let start = raktar_host.now_ns()
+        let limit = raktar_host.Shutdown.at(start)
         std.sys.Process.kill(child.pid(), CRASH_SIGNAL)?
-        assert !(child.wait_until(raktar_host.Shutdown.start().end)? is .Code(0))
+        assert !(child.wait_until(limit.end)? is .Code(0))
+        assert wait_for_exit(pid, limit.end)?
+        let elapsed = raktar_host.now_ns() - start
+        assert elapsed < STOP_LIMIT_NS
         let peer = peer_results(c.log)?
         assert peer.replies == 1 && peer.declined == 1 && !peer.closed
         let next = test_port()?
@@ -230,6 +241,6 @@ test "05 B41 and 12 E9 a crash preserves the saved decline and expires only the 
         check_approval_replay(next, choice.token, choice.before.cursor, after.projection)?
         stop_child(mut restarted, c.home)?
         assert peer_results(c.log)?.replies == 1
-        stop_report("crash-decline", "declined=1 expired=1 replies=${peer.replies}")?
+        stop_report("crash-decline", "elapsed_ns=$elapsed declined=1 expired=1 replies=${peer.replies} agent=gone")?
     }
 }

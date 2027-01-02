@@ -92,7 +92,7 @@ priv fn read_exits(mut agents: Vec<raktar_provider.Agent>, mut keys: Keys, mut e
     let ok = true
     for agent in mut agents {
         if force.is_expired() { break }
-        let read: Option<bool> = try agent.read_exited_prompt(mut keys, force)
+        let read: Option<bool> = try agent.read_final_prompt(mut keys, force)
         if read.is_none() {
             std.sys.Stdio.eprintln("The server could not read the last agent reply.")
             ok = false

@@ -2,6 +2,8 @@ namespace raktar_host
 
 priv const STDERR_STEPS: u64 = 8
 priv const MAX_PENDING: u64 = 2 * AGENT_LIMIT
+// The pinned Unix reader returns 8 KiB at a time. A writer can refill the pipe after every read.
+priv const LEADER_READS: u64 = 128
 
 // Keep the reader responsive even when diagnostics never stop.
 pub fn Child.drain_stderr(mut child: Child) -> bool
@@ -41,6 +43,21 @@ priv fn read_stdout_within(mut child: Child, ns: u64) -> u64
         read_windows_pipe(child.win.output, mut child.lines.bytes, ns)?
     } else {
         std.sys.IoChild.read_stdout_within(mut child.unix[0], mut child.lines.bytes, ns)?
+    }
+}
+
+// Windows peeks at the available bytes. IoChild on Unix has no byte count or writer identity for a shared pipe.
+priv fn capture_leader_output(mut child: Child) needs { ProcessHost, std.sys.Clock } fails { std.sys.IoError } {
+    if !child.leader_only || child.stdout_closed { return }
+    child.stdout_closed = true
+    compact(mut child.lines)
+    let reads = if std.os.target() is .Windows { 1u64 } else { LEADER_READS }
+    for _ in 0..reads {
+        if child.lines.bytes.len() >= MAX_PENDING { break }
+        let count = try { read_stdout_within(mut child, 0)? } catch {
+            error => if error.kind is .TimedOut { return } else { fail error },
+        }
+        if count == 0 { break }
     }
 }
 
@@ -94,7 +111,7 @@ priv fn read_budget(child: Child, request: Deadline) -> u64 needs { std.sys.Cloc
     std.num.min(POLL_NS, request.earlier(run).earlier(drain).remaining_ns())
 }
 
-priv fn next_frame(mut child: Child, timeout_ns: u64, control: bool, leader_only: bool) -> Frame
+priv fn next_frame(mut child: Child, timeout_ns: u64, control: bool) -> Frame
     needs { ProcessHost, std.sys.Clock }
     fails { std.sys.IoError, HostError }
 {
@@ -102,7 +119,7 @@ priv fn next_frame(mut child: Child, timeout_ns: u64, control: bool, leader_only
     child.lines.limit = if control { CONTROL_LIMIT } else { AGENT_LIMIT }
     let polled = false
     loop {
-        let exited = child.try_wait()?.is_some()
+        let _ = child.try_wait()?
         if take_line(mut child.lines)? is .Some(line) {
             if control { validate_object(line)? }
             break .Message(line)
@@ -110,13 +127,6 @@ priv fn next_frame(mut child: Child, timeout_ns: u64, control: bool, leader_only
         if child.drain is .Some(end) && end.is_expired() { child.stdout_closed = true }
         let progress = child.drain_stderr()?
         if child.stdout_closed { break finish_lines(mut child.lines, control)? }
-        // Once the leader exits, its last complete lines are already in the buffer or the pipe.
-        // A descendant can keep the descriptor open without writing anything.
-        if exited && leader_only {
-            if fill_stdout(mut child, 0)? { continue }
-            child.stdout_closed = true
-            break finish_lines(mut child.lines, control)?
-        }
         if polled && request.is_expired() { break .Timeout }
         let budget = if progress { 0u64 } else { read_budget(child, request) }
         let _ = fill_stdout(mut child, budget)?
@@ -124,16 +134,16 @@ priv fn next_frame(mut child: Child, timeout_ns: u64, control: bool, leader_only
     }
 }
 
-pub fn Child.read_stdout_within(mut child: Child, timeout_ns: u64, leader_only: bool = false) -> Frame
+pub fn Child.read_stdout_within(mut child: Child, timeout_ns: u64) -> Frame
     needs { ProcessHost, std.sys.Clock }
     fails { std.sys.IoError, HostError }
 {
-    next_frame(mut child, timeout_ns, false, leader_only)?
+    next_frame(mut child, timeout_ns, false)?
 }
 
 pub fn Child.read_control_within(mut child: Child, timeout_ns: u64) -> Frame
     needs { ProcessHost, std.sys.Clock }
     fails { std.sys.IoError, HostError }
 {
-    next_frame(mut child, timeout_ns, true, false)?
+    next_frame(mut child, timeout_ns, true)?
 }

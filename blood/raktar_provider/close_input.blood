@@ -29,19 +29,53 @@ priv fn end_read_window(mut input: CloseInput) {
 priv fn capture_ready(mut agent: Agent) needs { ProviderHost } fails { std.sys.IoError } {
     let .Some(until) = agent.closing.drain_until else { return }
     if !until.is_expired() { return }
+    // The normal reader handles EOF after it consumes any final frames.
+    if !collect_input(mut agent, .None)? { agent.closing.captured = true }
+}
+
+priv fn collect_input(mut agent: Agent, limit: Option<raktar_host.Deadline>) -> bool
+    needs { ProviderHost } fails { std.sys.IoError } {
     if agent.closing.first == agent.closing.bytes.len() {
         agent.closing.first = 0
         agent.closing.bytes.clear()
     }
     let _ = agent.children[0].drain_stderr()?
     for _ in 0..READ_BATCH_LIMIT {
+        if limit is .Some(end) && end.is_expired() { break }
         let n = agent.children[0].read_chunk_within(.Stdout, mut agent.closing.bytes, 0)?
-        // Let the normal reader handle EOF after it consumes any final frames.
-        if n is .Some(0) { return }
+        if n is .Some(0) { return true }
         if n.is_none() { break }
     }
-    // An idle pipe or the read limit ends the sample. The decoder can finish a growing line after the write.
-    agent.closing.captured = true
+    false
+}
+
+// A live peer can finish while the server saves an earlier permission. Take one sample before starting close.
+pub fn Agent.read_final_prompt<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, force: raktar_host.Deadline)
+    -> bool needs { ProviderHost } fails { ProviderError, std.sys.IoError } {
+    // Stop can itself finish a turn during the grace period, before the next poll.
+    if agent.worker.observations.any({ item => item is .Turn(turn) && turn.status != .Running }) { return true }
+    if !agent.worker.connected || agent.children.is_empty() || force.is_expired() { return false }
+    if !(agent.worker.phase is .Prompt | .Grace) || worker_session_call_queued(agent.worker) { return false }
+    if !buffered_input(agent.closing) && agent.read_exited_prompt(mut ports, force)? { return true }
+    read_prompt_tail(mut agent, mut ports, .Some(force), { => force.is_expired() })?
+    !agent.worker.busy()
+}
+
+priv fn read_prompt_tail<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, limit: Option<raktar_host.Deadline>,
+    stopping: () -> bool) needs { ProviderHost } fails { ProviderError } {
+    let closed = collect_input(mut agent, limit) catch {
+        _ => return worker_lost(mut agent.worker, .Disconnect, Time.now(), mut ports)?,
+    }
+    while agent.worker.connected && agent.worker.busy() && agent.closing.first < agent.closing.bytes.len() {
+        if stopping() { return }
+        consume_fragment(mut agent, mut ports)?
+    }
+    if !agent.worker.connected || !agent.worker.busy() || stopping() { return }
+    if closed || agent.write_failed {
+        agent_end_of_pipe(mut agent, mut ports, limit)?
+    } else if agent.worker.phase == .Grace {
+        let _ = worker_check_deadlines(mut agent.worker, Time.now(), mut ports)?
+    }
 }
 
 priv fn close_fragment<P: ?Discard + Ports>(mut input: CloseInput, mut worker: Worker, mut ports: P) -> bool

@@ -125,7 +125,8 @@ priv fn apply_observations(mut service: Service, mut current: Attempt, batch: Wo
                     else { observe(mut service, .Activity(item.clone()))? }
                 }
             },
-            .Request(request) => pending_request(mut service, current.run, request, batch, terminal)?,
+            // The listener can read this permission while the backend still waits for the Stop commit.
+            .Request(request) => if !current.stopping { pending_request(mut service, current.run, request, batch, terminal)? },
             .StopTimeout => observe(mut service, .StopUnanswered(current.run.clone()))?,
         }
     }
@@ -141,10 +142,11 @@ priv fn note_loss(mut service: Service, current: Attempt) needs { Workers } fail
     }
 }
 
-priv fn publish_observations(mut service: Service, index: u64, mut current: Attempt, active: bool)
+priv fn publish_observations(mut service: Service, index: u64, mut current: Attempt)
     needs { Workers } fails { raktar_wire.ErrorPayload } {
     let batch = take_worker_poll(mut service.agents[index].worker)
-    let terminal = active && batch.messages.any({ event => event is .Turn(turn) && turn.status is .Failed | .Completed })
+    // Stop can finish a turn in the action itself. At the next poll the worker is already idle.
+    let terminal = current.started && batch.messages.any({ event => event is .Turn(turn) && turn.status != .Running })
     apply_observations(mut service, mut current, batch, terminal)?
 }
 
@@ -158,7 +160,9 @@ priv fn poll_agent(mut service: Service, index: u64) -> bool
     let poll: Option<()> = try service.agents[index].poll_interruptible(0, mut service.keys, { => closed_switch(flag) }, active)
     let logs = std.mem.take(mut service.agents[index].worker.logs)
     for line in logs { std.sys.Stdio.eprintln(line) }
-    publish_observations(mut service, index, mut current, active)?
+    // Keep the first half of a split batch with its worker until the last read can complete it.
+    if active && closed_switch(flag) && service.agents[index].worker.busy() { return true }
+    publish_observations(mut service, index, mut current)?
     // The listener can already own this worker after any storage operation.
     if closed_switch(flag) {
         service.attempts.insert(thread, move current)
@@ -244,7 +248,7 @@ priv fn update_workers(mut service: Service) needs { Workers, std.sys.Env } fail
         if result.is_err() { failed = true }
         // A settings close can fail the turn and then yield to Stop while its process group still exists.
         if active && service.attempts.lookup_str(thread) is .Some(current) && current.started && !current.ended {
-            publish_observations(mut service, index, mut current, true)?
+            publish_observations(mut service, index, mut current)?
             service.attempts.insert(thread, move current)
         }
     }

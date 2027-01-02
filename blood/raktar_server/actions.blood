@@ -5,6 +5,7 @@ priv struct Attempt {
     id: str,
     folder: str,
     started: bool = false,
+    stopping: bool = false,
     ended: bool = false,
     start_error: Option<str> = .None,
 }
@@ -21,21 +22,31 @@ priv fn track_worker_events(mut service: Service, events: [raktar_messages.Event
         if event.payload is .EmergencyStopped(_) | .ThreadDeleted(_) {
             let _ = service.replacements.remove(event.stream)
         }
+        if event.payload is .StopRequested(stop) && service.attempts.lookup_str(event.stream) is .Some(current) &&
+            stop.run_id == .Some(current.run.clone()) {
+            current.stopping = true
+            if active_agent(service, event.stream) is .Some(i) { service.agents[i].worker.stop_permissions(current.id) }
+            service.attempts.insert(event.stream.clone(), move current)
+        }
         let .AttemptStatusChanged(old) = event.payload else { continue }
         if !(old.status is .Superseded | .Interrupted | .Cancelled) { continue }
         let .Some(current) = service.attempts.lookup_str(event.stream) else { continue }
         if current.id != old.attempt_id { continue }
         if old.status == .Superseded {
             service.replacements.insert(event.stream.clone(), .Pending)
-        } else if !current.ended {
-            if !current.started && active_agent(service, event.stream) is .Some(i) {
+        }
+        if current.ended { continue }
+        if active_agent(service, event.stream) is .Some(i) {
+            if current.started {
+                service.agents[i].worker.stop_permissions(old.attempt_id)
+            } else {
                 service.agents[i].worker.cancel_start(old.attempt_id)
                 let _ = service.agents[i].worker.take_observations()
             }
-            // Delete or Emergency stop can commit before the last prompt bytes arrive.
-            current.ended = true
-            service.attempts.insert(event.stream.clone(), move current)
         }
+        // Delete or Emergency stop can remove a replacement while the old peer still owns its pipe.
+        current.ended = true
+        service.attempts.insert(event.stream.clone(), move current)
     }
 }
 

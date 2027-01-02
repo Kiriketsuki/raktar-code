@@ -2,7 +2,6 @@ namespace raktar_provider
 
 priv const IO_QUANTUM_NS: u64 = 10_000_000
 priv const EXIT_RACE_NS: u64 = 30_000_000
-priv const EXIT_DRAIN_NS: u64 = 100_000_000
 priv const READ_BATCH_LIMIT: u64 = 64
 priv const WRITE_BATCH_LIMIT: u64 = 64
 
@@ -158,6 +157,7 @@ priv fn agent_write(mut agent: Agent, allow_call: bool) -> bool needs { raktar_h
             // A paused line still belongs to the time before this call.
             agent.worker.before_call = agent.closing.partial
             end_read_window(mut agent.closing)
+            if agent.worker.phase == .Prompt { agent.children[0].limit_output_to_leader() }
             worker_sent(mut agent.worker, Time.now())
         }
     }
@@ -165,10 +165,12 @@ priv fn agent_write(mut agent: Agent, allow_call: bool) -> bool needs { raktar_h
     wrote
 }
 
-priv fn agent_end_of_pipe<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
+priv fn agent_end_of_pipe<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, limit: Option<raktar_host.Deadline> = .None)
     needs { ProviderHost } fails { ProviderError }
 {
-    let exit: Option<raktar_host.ExitStatus> = try agent.children[0].wait_until(raktar_host.Deadline.after(EXIT_RACE_NS))
+    let until = raktar_host.Deadline.after(EXIT_RACE_NS)
+    if limit is .Some(end) { until = until.earlier(end) }
+    let exit: Option<raktar_host.ExitStatus> = try agent.children[0].wait_until(until)
     let cause = if exit is .Some(status) { Loss.Exit(status) } else { Loss.Disconnect }
     worker_lost(mut agent.worker, cause, Time.now(), mut ports)?
 }
@@ -176,8 +178,7 @@ priv fn agent_end_of_pipe<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
 priv fn agent_read<P: ?Discard + Ports>(mut agent: Agent, ns: u64, mut ports: P) -> bool
     needs { ProviderHost } fails { ProviderError, std.sys.IoError }
 {
-    let active = agent.worker.phase is .Prompt | .Grace
-    let frame = agent.children[0].read_stdout_within(ns, active) catch {
+    let frame = agent.children[0].read_stdout_within(ns) catch {
         raktar_host.HostError.LineTooLong => {
             worker_lost(mut agent.worker, .LineLimit, Time.now(), mut ports)?
             return false
@@ -202,12 +203,7 @@ priv fn agent_read<P: ?Discard + Ports>(mut agent: Agent, ns: u64, mut ports: P)
             agent_end_of_pipe(mut agent, mut ports)?
             false
         },
-        .Timeout => {
-            if agent.write_failed && agent.children[0].try_wait()?.is_none() {
-                agent_end_of_pipe(mut agent, mut ports)?
-            }
-            false
-        },
+        .Timeout => false,
     }
 }
 
@@ -215,7 +211,6 @@ priv fn agent_read_batch<P: ?Discard + Ports>(mut agent: Agent, first_ns: u64, m
     needs { ProviderHost } fails { ProviderError, std.sys.IoError }
 {
     let read: u64 = 0
-    let bounded = false
     while agent.worker.connected {
         let was_busy = agent.worker.busy()
         let pending_before = agent.worker.pending.len()
@@ -224,14 +219,9 @@ priv fn agent_read_batch<P: ?Discard + Ports>(mut agent: Agent, first_ns: u64, m
         read += 1
         if (was_busy && !agent.worker.busy()) || worker_session_call_queued(agent.worker) { break }
         if read < READ_BATCH_LIMIT && agent.worker.pending.len() <= pending_before { continue }
-        // After exit the final prompt reply can follow a permission or span several batches.
-        // Drain the available output before a store wait can separate that result from the exit.
+        // The host has already captured the finite tail. Shutdown can take over at a batch boundary.
         if !(agent.worker.phase is .Prompt | .Grace) || agent.children[0].try_wait()?.is_none() { break }
-        // A surviving writer must not spend the stop budget on new output after the leader exited.
-        if !bounded && stopping() {
-            raktar_host.bound_drain(mut agent.children[0], raktar_host.Deadline.after(EXIT_DRAIN_NS))
-            bounded = true
-        }
+        if stopping() { break }
     }
 }
 
@@ -240,9 +230,18 @@ pub fn Agent.read_exited_prompt<P: ?Discard + Ports>(mut agent: Agent, mut ports
     -> bool needs { ProviderHost } fails { ProviderError, std.sys.IoError } {
     if !agent.worker.connected || agent.children.is_empty() { return false }
     if !(agent.worker.phase is .Prompt | .Grace) || agent.children[0].try_wait()?.is_none() { return false }
-    raktar_host.bound_drain(mut agent.children[0], force.earlier(raktar_host.Deadline.after(EXIT_DRAIN_NS)))
-    agent_read_batch(mut agent, 0, mut ports, { => true })?
+    agent_read_batch(mut agent, 0, mut ports, { => force.is_expired() })?
     true
+}
+
+// A permission can end the batch before a timeout reports the broken input pipe.
+priv fn finish_write_error<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, stopping: () -> bool)
+    needs { ProviderHost } fails { ProviderError } {
+    if !agent.worker.connected || !agent.write_failed { return }
+    if agent.worker.phase is .Prompt | .Grace && !worker_session_call_queued(agent.worker) {
+        return read_prompt_tail(mut agent, mut ports, .None, stopping)?
+    }
+    agent_end_of_pipe(mut agent, mut ports)?
 }
 
 priv fn agent_exchange<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports: P, stopping: () -> bool)
@@ -262,7 +261,6 @@ priv fn agent_exchange<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut 
         }
         if agent.worker.connected {
             agent_flush(mut agent, ready)
-            if agent.write_failed { agent_end_of_pipe(mut agent, mut ports)? }
         }
     } else {
         agent_flush(mut agent)
@@ -273,6 +271,7 @@ priv fn agent_exchange<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut 
             agent_flush(mut agent, ready)
         }
     }
+    finish_write_error(mut agent, mut ports, stopping)?
 }
 
 pub fn Agent.poll<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports: P)

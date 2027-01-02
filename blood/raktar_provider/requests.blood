@@ -67,7 +67,8 @@ priv fn Worker.card_view(worker: Worker, move card: Card, mut paths: Paths) -> C
 priv fn worker_permission<P: ?Discard + Ports>(mut worker: Worker, request: raktar_provider_acp.PermissionRequest, now: Time, ports: P)
     needs { std.sys.Fs, raktar_paths.NativePaths } fails { ProviderError }
 {
-    if !worker_prompt_running(worker) || worker.stop_at.is_some() || request.session_id != worker.session.id {
+    if !worker_prompt_running(worker) || worker.stop_at.is_some() || worker.permissions_stopped ||
+        request.session_id != worker.session.id {
         return worker.reply(request.id, .Cancelled)?
     }
     let call = request.tool_call
@@ -133,6 +134,11 @@ priv fn Worker.resolve(mut worker: Worker, move pending: Pending, cause: Request
         .ConnectionFailed => .Failed,
     }
     worker_publish_item(mut worker, pending.item, now)
+}
+
+// The next poll can precede the stop action. Keep the order of that action and earlier answers.
+pub fn Worker.stop_permissions(mut worker: Worker, attempt: str) {
+    if worker.input is .Some(input) && input.attempt_id == attempt { worker.permissions_stopped = true }
 }
 
 // A live prompt can end after the store confirms the decision and before the server claims its action.
